@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Publicly non-PII persistent visitor progress and avatar preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 18 },
+        "shirtColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "gender": { "type": "string", "enum": ["masculino", "feminino"] },
+        "score": { "type": "number" },
+        "goals": { "type": "number" },
+        "seedsCollected": { "type": "array" },
+        "likedProjects": { "type": "array" },
+        "missions": { "type": "array" },
+        "stamps": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "shirtColor", "gender", "score", "goals", "seedsCollected", "likedProjects", "missions", "stamps", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record containing verified user email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Explicit Firestore admin allowlist document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedBy", "createdAt"]
+    },
+    "RoomWorldState": {
+      "title": "RoomWorldState",
+      "description": "Persistent school showcase world state per room without PII.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adoptions": { "type": "object" },
+        "exhibitionLikes": { "type": "object" },
+        "doors": { "type": "object" },
+        "footballScores": { "type": "object" },
+        "gardenHealth": { "type": "number" },
+        "compostLevel": { "type": "number" },
+        "skyPreset": { "type": "string", "enum": ["dia", "por-do-sol", "noite", "chuva"] },
+        "rain": { "type": "boolean" },
+        "chalkboardText": { "type": "string", "maxLength": 120 },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "ownerUid", "adoptions", "exhibitionLikes", "doors", "footballScores", "gardenHealth", "compostLevel", "skyPreset", "rain", "chalkboardText", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "RoomMural": {
+      "title": "RoomMural",
+      "description": "Persistent bounded spray wall artwork strokes for a room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "strokes": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "strokes", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "RoomPodium": {
+      "title": "RoomPodium",
+      "description": "Persistent top champions ranking displayed on the 3D courtyard wall podium.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 24, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entries": { "type": "array" },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "entries", "updatedByUid", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Visitor non-PII progress, score, missions, and avatar appearance."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII record for user email."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRegistry" },
+      "description": "Explicit admin allowlist documents."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/RoomWorldState" },
+      "description": "Persistent school showcase world state per room."
+    },
+    "/rooms/{roomId}/mural/{muralId}": {
+      "schema": { "$ref": "#/entities/RoomMural" },
+      "description": "Persistent spray mural strokes parent-gated by rooms/{roomId}."
+    },
+    "/rooms/{roomId}/podium/{podiumId}": {
+      "schema": { "$ref": "#/entities/RoomPodium" },
+      "description": "Persistent podium leaderboard entries parent-gated by rooms/{roomId}."
+    }
+  }
+}

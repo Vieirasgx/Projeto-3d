@@ -1,0 +1,6 @@
+{
+  "name": "Horta Escolar 3D",
+  "description": "Maquete interativa em 3D da escola, horta pedagógica e quadras esportivas com navegação livre, tour educativo e caça às sementes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

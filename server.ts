@@ -1,0 +1,948 @@
+import express from 'express';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 3000;
+const MAX_ROOMS = 50;
+const MAX_PLAYERS_PER_ROOM = 80;
+
+const DEFAULT_ADMIN_CODE_HASH =
+  '07f299c0f6f7062684af7666c2c6ca1489382249e7c59fcaf47dcccb1ce3898f';
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function verifyAdminCode(submitted: string): boolean {
+  const expectedHash = process.env.ADMIN_GOD_CODE
+    ? sha256Hex(process.env.ADMIN_GOD_CODE)
+    : DEFAULT_ADMIN_CODE_HASH;
+  const submittedHash = sha256Hex(submitted.trim());
+  const a = Buffer.from(expectedHash, 'hex');
+  const b = Buffer.from(submittedHash, 'hex');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+type DoorGroup = 'rua' | 'azul' | 'esc';
+type RoleType = 'aluno' | 'apresentador';
+type AvatarGender = 'masculino' | 'feminino';
+type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap' | 'kick' | 'sit';
+type FootballTeam = 'verde' | 'amarelo';
+type FootballPosition = 'goleiro' | 'zagueiro' | 'meia' | 'atacante';
+type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
+
+interface AdminWorldState {
+  skyPreset: SkyPreset;
+  rain: boolean;
+  frozen: boolean;
+  ballGravity: 'normal' | 'lua' | 'turbo';
+  chalkboardText: string;
+  announcement: string;
+  announcementAt: number;
+}
+
+interface PlayerState {
+  id: string;
+  name: string;
+  color: string;
+  gender: AvatarGender;
+  role: RoleType;
+  isAdmin: boolean;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  score: number;
+  goals: number;
+  stampsCount: number;
+  pose: AvatarPose;
+  poseAt: number;
+  emote: string;
+  emoteAt: number;
+  team?: FootballTeam;
+  footballPosition?: FootballPosition;
+}
+
+interface FootballScores {
+  quadra: [number, number];
+  mini: [number, number];
+}
+
+interface ChatItem {
+  id: string;
+  playerId: string;
+  author: string;
+  color: string;
+  text: string;
+  ts: number;
+}
+
+interface SprayStroke {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  color: string;
+  size: number;
+}
+
+interface RoomState {
+  id: string;
+  players: Map<string, PlayerState>;
+  clients: Map<string, WebSocket>;
+  doors: Record<DoorGroup, boolean>;
+  adoptions: Record<string, string>;
+  gardenHealth: number;
+  compostLevel: number;
+  adminWorld: AdminWorldState;
+  chat: ChatItem[];
+  sprayStrokes: SprayStroke[];
+  footballScores: FootballScores;
+  exhibitionLikes: Record<string, number>;
+  hydratedFromCloud: boolean;
+  lastActivity: number;
+}
+
+const rooms = new Map<string, RoomState>();
+
+function sanitizeRoomId(raw: string | null | undefined): string {
+  const cleaned = String(raw || 'escola')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 24);
+  return cleaned || 'escola';
+}
+
+function sanitizeText(raw: unknown, maxLen: number): string {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u0009\u000b-\u001f<>]/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function sanitizeColor(raw: unknown): string {
+  const s = String(raw ?? '');
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : '#e07a1f';
+}
+
+function clampNum(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function getOrCreateRoom(roomId: string): RoomState {
+  const id = sanitizeRoomId(roomId);
+  let room = rooms.get(id);
+  if (!room) {
+    room = {
+      id,
+      players: new Map(),
+      clients: new Map(),
+      doors: { rua: false, azul: false, esc: false },
+      adoptions: {},
+      gardenHealth: 68,
+      compostLevel: 35,
+      adminWorld: {
+        skyPreset: 'dia',
+        rain: false,
+        frozen: false,
+        ballGravity: 'normal',
+        chalkboardText: 'Horta Escolar 3D\nBem-vindos à nossa escola!',
+        announcement: '',
+        announcementAt: 0,
+      },
+      chat: [],
+      sprayStrokes: [],
+      footballScores: { quadra: [0, 0], mini: [0, 0] },
+      exhibitionLikes: {
+        'proj-pneus': 0,
+        'proj-compostagem': 0,
+        'proj-irrigacao': 0,
+        'proj-sombrite': 0,
+      },
+      hydratedFromCloud: false,
+      lastActivity: Date.now(),
+    };
+    rooms.set(id, room);
+  }
+  return room;
+}
+
+function broadcast(room: RoomState, payload: unknown, exceptPlayerId?: string) {
+  const raw = JSON.stringify(payload);
+  for (const [pid, ws] of room.clients.entries()) {
+    if (pid === exceptPlayerId) continue;
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(raw);
+    }
+  }
+}
+
+function serializePlayers(room: RoomState): PlayerState[] {
+  return Array.from(room.players.values());
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '16kb' }));
+
+  app.get('/api/room/:roomId/summary', (req, res) => {
+    const id = sanitizeRoomId(req.params.roomId);
+    const room = rooms.get(id);
+    res.json({
+      roomId: id,
+      onlineCount: room ? room.players.size : 0,
+      gardenHealth: room ? room.gardenHealth : 68,
+      compostLevel: room ? room.compostLevel : 35,
+    });
+  });
+
+  const httpServer = createServer(app);
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 131072 });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const host = request.headers.host || 'localhost';
+      const url = new URL(request.url || '/', `http://${host}`);
+      if (url.pathname !== '/ws') {
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request, url);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  let nextClientSeq = 1;
+
+  wss.on('connection', (ws: WebSocket, _req: unknown, url: URL) => {
+    const roomId = sanitizeRoomId(url.searchParams.get('sala'));
+    if (!rooms.has(roomId) && rooms.size >= MAX_ROOMS) {
+      ws.close(1008, 'Limite de salas atingido');
+      return;
+    }
+    const room = getOrCreateRoom(roomId);
+    if (room.players.size >= MAX_PLAYERS_PER_ROOM) {
+      ws.close(1008, 'Sala lotada');
+      return;
+    }
+    const playerId = `p_${Date.now().toString(36)}_${nextClientSeq++}`;
+    let lastChatAt = 0;
+    let lastWaterAt = 0;
+    let lastCompostAt = 0;
+    let lastGoalAt = 0;
+    let lastSprayAt = 0;
+    let lastAuthAt = 0;
+    let lastBellAt = 0;
+
+    const initialRole: RoleType =
+      url.searchParams.get('role') === 'aluno' ? 'aluno' : 'apresentador';
+    const initialName =
+      sanitizeText(url.searchParams.get('nome'), 18) ||
+      (initialRole === 'aluno' ? `Aluno ${nextClientSeq % 100}` : 'Apresentador');
+    const initialColor = sanitizeColor(url.searchParams.get('cor'));
+    const initialGender: AvatarGender =
+      url.searchParams.get('genero') === 'feminino' ? 'feminino' : 'masculino';
+
+    const player: PlayerState = {
+      id: playerId,
+      name: initialName,
+      color: initialColor,
+      gender: initialGender,
+      role: initialRole,
+      isAdmin: false,
+      active: initialRole === 'aluno',
+      x: 14.5,
+      y: 1.7,
+      z: 57.5,
+      yaw: -Math.PI / 2,
+      score: 0,
+      goals: 0,
+      stampsCount: 0,
+      pose: 'none',
+      poseAt: 0,
+      emote: '',
+      emoteAt: 0,
+    };
+
+    room.players.set(playerId, player);
+    room.clients.set(playerId, ws);
+    room.lastActivity = Date.now();
+
+    ws.send(
+      JSON.stringify({
+        type: 'init',
+        selfId: playerId,
+        roomId: room.id,
+        players: serializePlayers(room),
+        doors: room.doors,
+        adoptions: room.adoptions,
+        gardenHealth: room.gardenHealth,
+        compostLevel: room.compostLevel,
+        adminWorld: room.adminWorld,
+        chat: room.chat,
+        sprayStrokes: room.sprayStrokes,
+        footballScores: room.footballScores,
+        exhibitionLikes: room.exhibitionLikes,
+      })
+    );
+
+    broadcast(room, { type: 'player:join', player }, playerId);
+
+    ws.on('message', (data) => {
+      room.lastActivity = Date.now();
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.type !== 'string') return;
+
+      switch (msg.type) {
+        case 'profile': {
+          const nm = sanitizeText(msg.name, 18);
+          if (nm) player.name = nm;
+          if (typeof msg.color === 'string') player.color = sanitizeColor(msg.color);
+          if (msg.gender === 'masculino' || msg.gender === 'feminino') {
+            player.gender = msg.gender;
+          }
+          if (msg.role === 'aluno' || msg.role === 'apresentador') player.role = msg.role;
+          if (typeof msg.active === 'boolean') player.active = msg.active;
+          if (msg.resetSession === true) {
+            player.score = 0;
+            player.goals = 0;
+            player.stampsCount = 0;
+            player.emote = '';
+            player.emoteAt = 0;
+            player.pose = 'none';
+            player.poseAt = 0;
+          }
+          broadcast(room, { type: 'player:update', player });
+          break;
+        }
+
+        case 'move': {
+          player.active = Boolean(msg.active);
+          player.x = clampNum(msg.x, -52, 26, player.x);
+          player.y = clampNum(msg.y, 0.4, 82, player.y);
+          player.z = clampNum(msg.z, -52, 65, player.z);
+          player.yaw = clampNum(msg.yaw, -100, 100, player.yaw);
+          if (typeof msg.score === 'number' && Number.isFinite(msg.score)) {
+            player.score = clampNum(msg.score, 0, 99999, player.score);
+          }
+          if (typeof msg.goals === 'number' && Number.isFinite(msg.goals)) {
+            player.goals = clampNum(msg.goals, 0, 9999, player.goals);
+          }
+          if (typeof msg.stampsCount === 'number' && Number.isFinite(msg.stampsCount)) {
+            player.stampsCount = clampNum(msg.stampsCount, 0, 20, player.stampsCount);
+          }
+          broadcast(
+            room,
+            {
+              type: 'player:move',
+              id: player.id,
+              active: player.active,
+              x: player.x,
+              y: player.y,
+              z: player.z,
+              yaw: player.yaw,
+              score: player.score,
+              goals: player.goals,
+              stampsCount: player.stampsCount,
+            },
+            playerId
+          );
+          break;
+        }
+
+        case 'door:toggle': {
+          const grp = msg.group;
+          if (grp === 'rua' || grp === 'azul' || grp === 'esc') {
+            room.doors[grp] = typeof msg.open === 'boolean' ? msg.open : !room.doors[grp];
+            broadcast(room, { type: 'doors:update', doors: room.doors });
+          } else if (grp === 'all') {
+            const target = Boolean(msg.open);
+            room.doors = { rua: target, azul: target, esc: target };
+            broadcast(room, { type: 'doors:update', doors: room.doors });
+          }
+          break;
+        }
+
+        case 'tire:adopt': {
+          const idx = Number(msg.index);
+          const owner = sanitizeText(msg.owner, 20);
+          if (Number.isInteger(idx) && idx >= 0 && idx < 7 && owner) {
+            room.adoptions[String(idx)] = owner;
+            broadcast(room, {
+              type: 'tire:adopted',
+              index: idx,
+              owner,
+              byName: player.name,
+            });
+          }
+          break;
+        }
+
+        case 'garden:water': {
+          const now = Date.now();
+          if (now - lastWaterAt < 700) return;
+          lastWaterAt = now;
+          room.gardenHealth = Math.min(100, room.gardenHealth + 6);
+          player.score += 2;
+          broadcast(room, {
+            type: 'garden:watered',
+            gardenHealth: room.gardenHealth,
+            byId: player.id,
+            byName: player.name,
+            score: player.score,
+          });
+          break;
+        }
+
+        case 'compost:add': {
+          const now = Date.now();
+          if (now - lastCompostAt < 1200) return;
+          lastCompostAt = now;
+          room.compostLevel = Math.min(100, room.compostLevel + 10);
+          room.gardenHealth = Math.min(100, room.gardenHealth + 5);
+          player.score += 4;
+          broadcast(room, {
+            type: 'compost:updated',
+            compostLevel: room.compostLevel,
+            gardenHealth: room.gardenHealth,
+            byId: player.id,
+            byName: player.name,
+            score: player.score,
+          });
+          break;
+        }
+
+        case 'ball:kick': {
+          const ballIndex = Number(msg.ballIndex);
+          if (ballIndex === 0 || ballIndex === 1) {
+            const bx = clampNum(msg.x, -45, 20, -6);
+            const bz = clampNum(msg.z, -46, -18, -32);
+            const vx = clampNum(msg.vx, -36, 36, 0);
+            const vz = clampNum(msg.vz, -36, 36, 0);
+            broadcast(
+              room,
+              { type: 'ball:kicked', ballIndex, x: bx, z: bz, vx, vz },
+              playerId
+            );
+          }
+          break;
+        }
+
+        case 'ball:goal': {
+          const now = Date.now();
+          if (now - lastGoalAt < 1400) return;
+          const ballIndex = Number(msg.ballIndex);
+          const scoringTeam: FootballTeam = msg.scoringTeam === 'amarelo' ? 'amarelo' : 'verde';
+          if (ballIndex === 0 || ballIndex === 1) {
+            lastGoalAt = now;
+            player.goals += 1;
+            player.score += 5;
+            const targetKey = ballIndex === 0 ? 'quadra' : 'mini';
+            if (scoringTeam === 'verde') {
+              room.footballScores[targetKey][0] += 1;
+            } else {
+              room.footballScores[targetKey][1] += 1;
+            }
+            broadcast(room, {
+              type: 'ball:scored',
+              ballIndex,
+              scoringTeam,
+              footballScores: room.footballScores,
+              byId: player.id,
+              byName: player.name,
+              goals: player.goals,
+              score: player.score,
+            });
+          }
+          break;
+        }
+
+        case 'football:position': {
+          const team: FootballTeam = msg.team === 'amarelo' ? 'amarelo' : 'verde';
+          const posRaw = String(msg.position || 'atacante');
+          const pos: FootballPosition =
+            posRaw === 'goleiro' || posRaw === 'zagueiro' || posRaw === 'meia'
+              ? posRaw
+              : 'atacante';
+          player.team = team;
+          player.footballPosition = pos;
+          broadcast(room, { type: 'player:update', player });
+          break;
+        }
+
+        case 'pose': {
+          const pose: AvatarPose =
+            msg.pose === 'thumbsup' ||
+            msg.pose === 'wave' ||
+            msg.pose === 'jump' ||
+            msg.pose === 'cheer' ||
+            msg.pose === 'clap' ||
+            msg.pose === 'kick' ||
+            msg.pose === 'sit'
+              ? msg.pose
+              : 'none';
+          const bubble = sanitizeText(msg.bubble, 18);
+          player.pose = pose;
+          player.poseAt = Date.now();
+          player.emote = bubble;
+          player.emoteAt = Date.now();
+          broadcast(room, {
+            type: 'player:pose',
+            id: player.id,
+            pose,
+            poseAt: player.poseAt,
+            bubble,
+          });
+          break;
+        }
+
+        case 'exhibition:like': {
+          const pid = String(msg.projectId || '');
+          if (Object.prototype.hasOwnProperty.call(room.exhibitionLikes, pid)) {
+            room.exhibitionLikes[pid] = Math.min(9999, (room.exhibitionLikes[pid] || 0) + 1);
+            player.score = Math.min(99999, player.score + 5);
+            broadcast(room, {
+              type: 'exhibition:liked',
+              projectId: pid,
+              exhibitionLikes: room.exhibitionLikes,
+              byId: player.id,
+              score: player.score,
+            });
+          }
+          break;
+        }
+
+        case 'compost:challenge': {
+          const now = Date.now();
+          if (now - lastCompostAt < 1800) return;
+          lastCompostAt = now;
+          room.compostLevel = Math.min(100, room.compostLevel + 18);
+          room.gardenHealth = Math.min(100, room.gardenHealth + 10);
+          player.score = Math.min(99999, player.score + 12);
+          broadcast(room, {
+            type: 'compost:updated',
+            compostLevel: room.compostLevel,
+            gardenHealth: room.gardenHealth,
+            byId: player.id,
+            byName: player.name,
+            score: player.score,
+          });
+          break;
+        }
+
+        case 'seed:collect': {
+          const seedId = sanitizeText(msg.seedId, 24);
+          if (seedId) {
+            player.score = Math.min(99999, player.score + 10);
+            broadcast(room, { type: 'player:update', player });
+          }
+          break;
+        }
+
+        case 'chat': {
+          const now = Date.now();
+          if (now - lastChatAt < 350) return;
+          const text = sanitizeText(msg.text, 80);
+          if (!text) return;
+          lastChatAt = now;
+          const item: ChatItem = {
+            id: `m_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            playerId: player.id,
+            author: player.name,
+            color: player.color,
+            text,
+            ts: now,
+          };
+          room.chat.push(item);
+          if (room.chat.length > 20) room.chat.shift();
+          broadcast(room, { type: 'chat:message', item });
+          break;
+        }
+
+        case 'chalkboard:write': {
+          const text = sanitizeText(msg.text, 120);
+          if (!text) return;
+          if (verifyAdminCode(text)) {
+            // Never broadcast secret admin code to room chalkboard
+            player.isAdmin = true;
+            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true }));
+            broadcast(room, { type: 'player:update', player });
+            return;
+          }
+          room.adminWorld.chalkboardText = text;
+          broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+          break;
+        }
+
+        case 'admin:auth': {
+          const now = Date.now();
+          if (now - lastAuthAt < 400) return;
+          lastAuthAt = now;
+          const code = String(msg.code ?? '');
+          if (verifyAdminCode(code)) {
+            player.isAdmin = true;
+            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true }));
+            broadcast(room, { type: 'player:update', player });
+          } else {
+            ws.send(JSON.stringify({ type: 'admin:denied' }));
+          }
+          break;
+        }
+
+        case 'admin:action': {
+          if (!player.isAdmin) return;
+          const action = String(msg.action || '');
+          switch (action) {
+            case 'sky': {
+              const preset = String(msg.skyPreset || 'dia');
+              if (
+                preset === 'dia' ||
+                preset === 'por-do-sol' ||
+                preset === 'noite' ||
+                preset === 'chuva'
+              ) {
+                room.adminWorld.skyPreset = preset;
+                room.adminWorld.rain = preset === 'chuva';
+                broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              }
+              break;
+            }
+            case 'rain': {
+              room.adminWorld.rain = Boolean(msg.rain);
+              if (!room.adminWorld.rain && room.adminWorld.skyPreset === 'chuva') {
+                room.adminWorld.skyPreset = 'dia';
+              }
+              broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              break;
+            }
+            case 'freeze': {
+              room.adminWorld.frozen = Boolean(msg.frozen);
+              broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              break;
+            }
+            case 'gravity': {
+              const g = String(msg.ballGravity || 'normal');
+              if (g === 'normal' || g === 'lua' || g === 'turbo') {
+                room.adminWorld.ballGravity = g;
+                broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              }
+              break;
+            }
+            case 'announce': {
+              const text = sanitizeText(msg.text, 100);
+              room.adminWorld.announcement = text;
+              room.adminWorld.announcementAt = Date.now();
+              broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              break;
+            }
+            case 'chalkboard': {
+              const text = sanitizeText(msg.text, 120);
+              room.adminWorld.chalkboardText = text || 'Horta Escolar 3D';
+              broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              break;
+            }
+            case 'clear_spray': {
+              room.sprayStrokes = [];
+              broadcast(room, { type: 'spray:cleared' });
+              break;
+            }
+            case 'fill_garden': {
+              room.gardenHealth = 100;
+              room.compostLevel = 100;
+              broadcast(room, {
+                type: 'compost:updated',
+                compostLevel: room.compostLevel,
+                gardenHealth: room.gardenHealth,
+                byId: player.id,
+                byName: player.name,
+                score: player.score,
+              });
+              break;
+            }
+            case 'reset_balls': {
+              broadcast(room, { type: 'balls:reset' });
+              break;
+            }
+            case 'doors': {
+              const target = Boolean(msg.open);
+              room.doors = { rua: target, azul: target, esc: target };
+              broadcast(room, { type: 'doors:update', doors: room.doors });
+              break;
+            }
+            case 'summon_all': {
+              const tx = clampNum(msg.x, -47, 18, player.x);
+              const tz = clampNum(msg.z, -48, 60, player.z);
+              for (const [pid, targetWs] of room.clients.entries()) {
+                if (pid === player.id) continue;
+                const p = room.players.get(pid);
+                if (p && !p.isAdmin && targetWs.readyState === WebSocket.OPEN) {
+                  p.x = tx;
+                  p.z = tz;
+                  targetWs.send(JSON.stringify({ type: 'admin:teleport', x: tx, z: tz }));
+                }
+              }
+              break;
+            }
+            case 'teleport_player': {
+              const targetId = String(msg.targetId || '');
+              const targetWs = room.clients.get(targetId);
+              const p = room.players.get(targetId);
+              const tx = clampNum(msg.x, -47, 18, 14.5);
+              const tz = clampNum(msg.z, -48, 60, 57.5);
+              if (p && targetWs && targetWs.readyState === WebSocket.OPEN) {
+                p.x = tx;
+                p.z = tz;
+                targetWs.send(JSON.stringify({ type: 'admin:teleport', x: tx, z: tz }));
+              }
+              break;
+            }
+            case 'give_score': {
+              const targetId = String(msg.targetId || '');
+              const amount = clampNum(msg.amount, -500, 500, 10);
+              if (targetId === 'all') {
+                room.players.forEach((p) => {
+                  p.score = Math.max(0, Math.min(99999, p.score + amount));
+                });
+                broadcast(room, { type: 'players:sync', players: serializePlayers(room) });
+              } else {
+                const p = room.players.get(targetId);
+                if (p) {
+                  p.score = Math.max(0, Math.min(99999, p.score + amount));
+                  broadcast(room, { type: 'player:update', player: p });
+                }
+              }
+              break;
+            }
+            case 'reset_scores': {
+              room.players.forEach((p) => {
+                p.score = 0;
+                p.goals = 0;
+              });
+              broadcast(room, { type: 'players:sync', players: serializePlayers(room) });
+              break;
+            }
+            case 'kick_player': {
+              const targetId = String(msg.targetId || '');
+              if (targetId && targetId !== player.id) {
+                const targetWs = room.clients.get(targetId);
+                if (targetWs) {
+                  targetWs.close(4000, 'Removido pelo administrador');
+                }
+              }
+              break;
+            }
+          }
+          break;
+        }
+
+        case 'spray:paint': {
+          const now = Date.now();
+          if (now - lastSprayAt < 40) return;
+          lastSprayAt = now;
+          const x = clampNum(msg.x, -50, 22, 0);
+          const y = clampNum(msg.y, 0.02, 12, 1);
+          const z = clampNum(msg.z, -51, 63, 0);
+          const nx = clampNum(msg.nx, -1, 1, 0);
+          const ny = clampNum(msg.ny, -1, 1, 0);
+          const nz = clampNum(msg.nz, -1, 1, 1);
+          const len = Math.hypot(nx, ny, nz) || 1;
+          const stroke: SprayStroke = {
+            id: `sp_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            x,
+            y,
+            z,
+            nx: nx / len,
+            ny: ny / len,
+            nz: nz / len,
+            color: sanitizeColor(msg.color),
+            size: clampNum(msg.size, 0.08, 0.65, 0.24),
+          };
+          room.sprayStrokes.push(stroke);
+          if (room.sprayStrokes.length > 350) room.sprayStrokes.shift();
+          broadcast(room, { type: 'spray:painted', stroke, byId: player.id }, playerId);
+          break;
+        }
+
+        case 'spray:erase': {
+          const ex = clampNum(msg.x, -50, 22, 0);
+          const ey = clampNum(msg.y, 0, 12, 1);
+          const ez = clampNum(msg.z, -51, 63, 0);
+          const er = clampNum(msg.radius, 0.15, 1.5, 0.55);
+          const r2 = er * er;
+          const before = room.sprayStrokes.length;
+          room.sprayStrokes = room.sprayStrokes.filter((s) => {
+            const dx = s.x - ex;
+            const dy = s.y - ey;
+            const dz = s.z - ez;
+            return dx * dx + dy * dy + dz * dz > r2;
+          });
+          if (room.sprayStrokes.length !== before) {
+            broadcast(
+              room,
+              { type: 'spray:erased', x: ex, y: ey, z: ez, radius: er },
+              playerId
+            );
+          }
+          break;
+        }
+
+        case 'school:bell': {
+          const now = Date.now();
+          if (now - lastBellAt < 2000) return;
+          lastBellAt = now;
+          broadcast(
+            room,
+            { type: 'school:bell_rung', byId: player.id, byName: player.name },
+            playerId
+          );
+          break;
+        }
+
+        case 'room:hydrate': {
+          if (room.hydratedFromCloud) break;
+          room.hydratedFromCloud = true;
+          if (msg.adoptions && typeof msg.adoptions === 'object') {
+            Object.entries(msg.adoptions as Record<string, unknown>)
+              .slice(0, 7)
+              .forEach(([k, v]) => {
+                if (/^[0-6]$/.test(k) && !room.adoptions[k]) {
+                  const cleanOwner = sanitizeText(v, 20);
+                  if (cleanOwner) room.adoptions[k] = cleanOwner;
+                }
+              });
+          }
+          if (msg.exhibitionLikes && typeof msg.exhibitionLikes === 'object') {
+            Object.entries(msg.exhibitionLikes as Record<string, unknown>).forEach(([k, v]) => {
+              if (Object.prototype.hasOwnProperty.call(room.exhibitionLikes, k)) {
+                room.exhibitionLikes[k] = Math.max(
+                  room.exhibitionLikes[k] || 0,
+                  Math.round(clampNum(v, 0, 99999, 0))
+                );
+              }
+            });
+          }
+          if (Array.isArray(msg.sprayStrokes) && room.sprayStrokes.length === 0) {
+            room.sprayStrokes = (msg.sprayStrokes as Record<string, unknown>[])
+              .slice(-350)
+              .map((s, idx) => {
+                const nx = clampNum(s?.nx, -1, 1, 0);
+                const ny = clampNum(s?.ny, -1, 1, 0);
+                const nz = clampNum(s?.nz, -1, 1, 1);
+                const len = Math.hypot(nx, ny, nz) || 1;
+                return {
+                  id: sanitizeText(s?.id, 40) || `sp_c_${idx}`,
+                  x: clampNum(s?.x, -50, 22, 0),
+                  y: clampNum(s?.y, 0.02, 12, 1),
+                  z: clampNum(s?.z, -51, 63, 0),
+                  nx: nx / len,
+                  ny: ny / len,
+                  nz: nz / len,
+                  color: sanitizeColor(s?.color),
+                  size: clampNum(s?.size, 0.08, 0.65, 0.24),
+                };
+              });
+          }
+          if (typeof msg.gardenHealth === 'number') {
+            room.gardenHealth = clampNum(msg.gardenHealth, 0, 100, room.gardenHealth);
+          }
+          if (typeof msg.compostLevel === 'number') {
+            room.compostLevel = clampNum(msg.compostLevel, 0, 100, room.compostLevel);
+          }
+          if (typeof msg.chalkboardText === 'string') {
+            const txt = sanitizeText(msg.chalkboardText, 120);
+            if (txt) room.adminWorld.chalkboardText = txt;
+          }
+          if (msg.footballScores && typeof msg.footballScores === 'object') {
+            const fsObj = msg.footballScores as { quadra?: unknown[]; mini?: unknown[] };
+            if (Array.isArray(fsObj.quadra) && fsObj.quadra.length === 2) {
+              room.footballScores.quadra = [
+                Math.max(room.footballScores.quadra[0], Math.round(clampNum(fsObj.quadra[0], 0, 999, 0))),
+                Math.max(room.footballScores.quadra[1], Math.round(clampNum(fsObj.quadra[1], 0, 999, 0))),
+              ];
+            }
+            if (Array.isArray(fsObj.mini) && fsObj.mini.length === 2) {
+              room.footballScores.mini = [
+                Math.max(room.footballScores.mini[0], Math.round(clampNum(fsObj.mini[0], 0, 999, 0))),
+                Math.max(room.footballScores.mini[1], Math.round(clampNum(fsObj.mini[1], 0, 999, 0))),
+              ];
+            }
+          }
+          broadcast(room, {
+            type: 'room:hydrated',
+            adoptions: room.adoptions,
+            exhibitionLikes: room.exhibitionLikes,
+            sprayStrokes: room.sprayStrokes,
+            footballScores: room.footballScores,
+            gardenHealth: room.gardenHealth,
+            compostLevel: room.compostLevel,
+            adminWorld: room.adminWorld,
+          });
+          break;
+        }
+      }
+    });
+
+    ws.on('close', () => {
+      room.clients.delete(playerId);
+      room.players.delete(playerId);
+      room.lastActivity = Date.now();
+      broadcast(room, { type: 'player:leave', id: playerId });
+    });
+  });
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [id, room] of rooms.entries()) {
+      if (room.players.size === 0 && now - room.lastActivity > 5 * 60 * 1000) {
+        rooms.delete(id);
+        continue;
+      }
+      if (room.gardenHealth > 25 && room.players.size > 0) {
+        room.gardenHealth = Math.max(25, room.gardenHealth - 1);
+      }
+    }
+  }, 30000);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build not found');
+      }
+    });
+  }
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Horta Escolar 3D server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

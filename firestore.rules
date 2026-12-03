@@ -1,0 +1,310 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 24 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'gabrielsousavieiralemesg@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidHexColor(c) {
+      return c is string && c.size() == 7 && c.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'shirtColor', 'gender', 'score', 'goals',
+          'seedsCollected', 'likedProjects', 'missions', 'stamps', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'shirtColor', 'gender', 'score', 'goals',
+          'seedsCollected', 'likedProjects', 'missions', 'stamps', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 18
+        && isValidHexColor(data.shirtColor)
+        && data.gender in ['masculino', 'feminino']
+        && data.score is number && data.score >= 0 && data.score <= 99999
+        && data.goals is number && data.goals >= 0 && data.goals <= 9999
+        && data.seedsCollected is list && data.seedsCollected.size() <= 12
+        && (data.seedsCollected.size() == 0 || (data.seedsCollected[0] is string && data.seedsCollected[0].size() <= 24))
+        && data.likedProjects is list && data.likedProjects.size() <= 10
+        && (data.likedProjects.size() == 0 || (data.likedProjects[0] is string && data.likedProjects[0].size() <= 40))
+        && data.missions is list && data.missions.size() <= 6
+        && (data.missions.size() == 0 || (data.missions[0] is string && data.missions[0].size() <= 20))
+        && data.stamps is list && data.stamps.size() <= 12
+        && (data.stamps.size() == 0 || data.stamps[0] is number)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRegistry(data, userId) {
+      return data.keys().hasAll(['uid', 'grantedBy', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'grantedBy', 'createdAt'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRoomState(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'ownerUid', 'adoptions', 'exhibitionLikes', 'doors',
+          'footballScores', 'gardenHealth', 'compostLevel', 'skyPreset',
+          'rain', 'chalkboardText', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'ownerUid', 'adoptions', 'exhibitionLikes', 'doors',
+          'footballScores', 'gardenHealth', 'compostLevel', 'skyPreset',
+          'rain', 'chalkboardText', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.roomId is string && data.roomId == roomId && isValidRoomId(data.roomId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.adoptions is map && data.adoptions.keys().size() <= 7
+        && data.exhibitionLikes is map && data.exhibitionLikes.keys().size() <= 10
+        && data.doors is map
+        && data.doors.keys().hasAll(['rua', 'azul', 'esc'])
+        && data.doors.keys().hasOnly(['rua', 'azul', 'esc'])
+        && data.doors.rua is bool && data.doors.azul is bool && data.doors.esc is bool
+        && data.footballScores is map
+        && data.footballScores.keys().hasAll(['quadra', 'mini'])
+        && data.footballScores.keys().hasOnly(['quadra', 'mini'])
+        && data.footballScores.quadra is list && data.footballScores.quadra.size() == 2
+        && data.footballScores.quadra[0] is number && data.footballScores.quadra[1] is number
+        && data.footballScores.mini is list && data.footballScores.mini.size() == 2
+        && data.footballScores.mini[0] is number && data.footballScores.mini[1] is number
+        && data.gardenHealth is number && data.gardenHealth >= 0 && data.gardenHealth <= 100
+        && data.compostLevel is number && data.compostLevel >= 0 && data.compostLevel <= 100
+        && data.skyPreset in ['dia', 'por-do-sol', 'noite', 'chuva']
+        && data.rain is bool
+        && data.chalkboardText is string && data.chalkboardText.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMuralDoc(data, roomId) {
+      return data.keys().hasAll(['roomId', 'strokes', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'strokes', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.roomId is string && data.roomId == roomId && isValidRoomId(data.roomId)
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.strokes is list && data.strokes.size() <= 350
+        && (data.strokes.size() == 0 || (
+          data.strokes[0] is map
+          && data.strokes[0].keys().hasAll(['id', 'x', 'y', 'z', 'nx', 'ny', 'nz', 'color', 'size'])
+          && data.strokes[0].keys().hasOnly(['id', 'x', 'y', 'z', 'nx', 'ny', 'nz', 'color', 'size'])
+          && data.strokes[0].id is string && data.strokes[0].id.size() <= 40
+          && data.strokes[0].x is number && data.strokes[0].y is number && data.strokes[0].z is number
+          && data.strokes[0].nx is number && data.strokes[0].ny is number && data.strokes[0].nz is number
+          && data.strokes[0].size is number
+          && isValidHexColor(data.strokes[0].color)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPodiumDoc(data, roomId) {
+      return data.keys().hasAll(['roomId', 'entries', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'entries', 'updatedByUid', 'createdAt', 'updatedAt'])
+        && data.roomId is string && data.roomId == roomId && isValidRoomId(data.roomId)
+        && data.updatedByUid is string && isValidId(data.updatedByUid)
+        && data.entries is list && data.entries.size() <= 20
+        && (data.entries.size() == 0 || (
+          data.entries[0] is map
+          && data.entries[0].keys().hasAll(['key', 'name', 'color', 'score', 'goals'])
+          && data.entries[0].keys().hasOnly(['key', 'name', 'color', 'score', 'goals'])
+          && data.entries[0].key is string && data.entries[0].key.size() <= 40
+          && data.entries[0].name is string && data.entries[0].name.size() >= 1 && data.entries[0].name.size() <= 18
+          && isValidHexColor(data.entries[0].color)
+          && data.entries[0].score is number && data.entries[0].score >= 0 && data.entries[0].score <= 99999
+          && data.entries[0].goals is number && data.entries[0].goals >= 0 && data.entries[0].goals <= 9999
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'shirtColor', 'gender', 'score', 'goals',
+          'seedsCollected', 'likedProjects', 'missions', 'stamps', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isBootstrapAdmin()
+        && isValidId(userId)
+        && isValidAdminRegistry(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrapAdmin() && isValidId(userId);
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isValidRoomId(roomId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidRoomId(roomId)
+        && isValidRoomState(incoming(), roomId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidRoomId(roomId)
+        && isValidRoomState(incoming(), roomId)
+        && incoming().roomId == existing().roomId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().updatedByUid == request.auth.uid
+        && (
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'adoptions', 'exhibitionLikes', 'doors', 'footballScores',
+            'gardenHealth', 'compostLevel', 'chalkboardText', 'updatedByUid', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidRoomId(roomId) && isAdmin();
+
+      match /mural/{muralId} {
+        allow get: if isValidRoomId(roomId) && isValidId(muralId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidRoomId(roomId)
+          && isValidId(muralId)
+          && isValidMuralDoc(incoming(), roomId)
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId));
+        allow update: if isVerifiedUser()
+          && isValidRoomId(roomId)
+          && isValidId(muralId)
+          && isValidMuralDoc(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().updatedByUid == request.auth.uid
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['strokes', 'updatedByUid', 'updatedAt'])
+          );
+        allow delete: if isValidRoomId(roomId) && isValidId(muralId) && isAdmin();
+      }
+
+      match /podium/{podiumId} {
+        allow get: if isValidRoomId(roomId) && isValidId(podiumId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidRoomId(roomId)
+          && isValidId(podiumId)
+          && isValidPodiumDoc(incoming(), roomId)
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/rooms/$(roomId));
+        allow update: if isVerifiedUser()
+          && isValidRoomId(roomId)
+          && isValidId(podiumId)
+          && isValidPodiumDoc(incoming(), roomId)
+          && incoming().roomId == existing().roomId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().updatedByUid == request.auth.uid
+          && exists(/databases/$(database)/documents/rooms/$(roomId))
+          && (
+            isAdmin() ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedByUid', 'updatedAt'])
+          );
+        allow delete: if isValidRoomId(roomId) && isValidId(podiumId) && isAdmin();
+      }
+    }
+  }
+}
