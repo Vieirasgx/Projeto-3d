@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: projeto-3d
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npx tsx server.ts
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_GOD_CODE
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
