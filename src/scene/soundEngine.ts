@@ -222,11 +222,56 @@ export class SoundEngine {
     this.playTone(160, 0.12, 'sine', 0.35, this.sfxGain, 0, 52);
   }
 
+  public playSparkCharge() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    this.playTone(320, 0.28, 'triangle', 0.16, this.sfxGain, 0, 880);
+    this.playTone(640, 0.22, 'sine', 0.12, this.sfxGain, 0.06, 1320);
+  }
+
+  public playPowerKick() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    this.playTone(135, 0.24, 'sine', 0.52, this.sfxGain, 0, 38);
+    this.playTone(260, 0.14, 'triangle', 0.28, this.sfxGain, 0, 90);
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1800;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.32, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(ctx.currentTime);
+      src.stop(ctx.currentTime + 0.19);
+    }
+  }
+
   public playGoalFanfare() {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || this.muted) return;
     [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
       this.playTone(f, 0.35, 'triangle', 0.22, this.sfxGain!, idx * 0.08);
+    });
+  }
+
+  public playTeamGoal() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    [440, 554.37, 659.25].forEach((f, idx) => {
+      this.playTone(f, 0.26, 'sine', 0.16, this.sfxGain!, idx * 0.07);
+    });
+  }
+
+  public playOwnGoal() {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    [349.23, 311.13, 277.18, 220].forEach((f, idx) => {
+      this.playTone(f, 0.24, 'sawtooth', 0.11, this.sfxGain!, idx * 0.13, f * 0.92);
     });
   }
 
@@ -353,6 +398,37 @@ export class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || this.muted) return;
     this.playTone(220, 0.08, 'triangle', 0.12, this.sfxGain, 0, 170);
+  }
+
+  public playGoalkeeperSave(epic = false) {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain || this.muted) return;
+    // Punchy leather glove thump + deflection snap
+    this.playTone(155, 0.13, 'triangle', epic ? 0.38 : 0.24, this.sfxGain, 0, 72);
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = epic ? 2400 : 1800;
+      bp.Q.value = 1.2;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(epic ? 0.28 : 0.14, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.12);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.sfxGain);
+      src.start(ctx.currentTime);
+      src.stop(ctx.currentTime + 0.13);
+    }
+    if (epic) {
+      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, idx) => {
+        this.playTone(f, 0.32, 'triangle', 0.2, this.sfxGain!, 0.04 + idx * 0.055);
+      });
+    } else {
+      this.playTone(587.33, 0.18, 'sine', 0.17, this.sfxGain, 0.04, 880);
+      this.playTone(880, 0.22, 'triangle', 0.14, this.sfxGain, 0.11);
+    }
   }
 
   public dispose() {

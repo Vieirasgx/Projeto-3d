@@ -46,7 +46,7 @@ export type DoorGroup = 'rua' | 'azul' | 'esc';
 export type NavMode = 'o' | 'e';
 export type RoleMode = 'apresentador' | 'aluno';
 export type AvatarGender = 'masculino' | 'feminino';
-export type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap' | 'kick' | 'sit';
+export type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap' | 'kick' | 'sit' | 'save';
 export type AppPhase = 'start' | 'tour' | 'gate' | 'play';
 export type FootballTeam = 'verde' | 'amarelo';
 export type FootballPosition = 'goleiro' | 'zagueiro' | 'meia' | 'atacante';
@@ -54,6 +54,41 @@ export type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
 export type SoundTrackId = 'manha' | 'quadra' | 'natureza' | 'off';
 export type MissionId = 'horta' | 'arte' | 'futebol' | 'escola';
 export type QualityMode = 'auto' | 'leve' | 'alto';
+export type GoalCelebrationType = 'supremo' | 'normal' | 'equipe' | 'contra';
+export type SaveCelebrationType = 'defesaca' | 'milagre';
+export type AdminTestId =
+  | 'goal_supremo_3d'
+  | 'goal_overlay_supremo'
+  | 'goal_overlay_normal'
+  | 'goal_overlay_equipe'
+  | 'goal_overlay_contra'
+  | 'setup_sure_goal_zone'
+  | 'save_milagre'
+  | 'save_defesaca'
+  | 'setup_gk_save_live'
+  | 'spawn_ball_shot'
+  | 'pose_save'
+  | 'pose_kick'
+  | 'pose_cheer'
+  | 'pose_jump'
+  | 'pose_clap'
+  | 'pose_wave'
+  | 'pose_thumbsup'
+  | 'pose_sit'
+  | 'cutscene_tour'
+  | 'cutscene_gate'
+  | 'fx_sparks'
+  | 'fx_shockwave'
+  | 'fx_water'
+  | 'fx_bell'
+  | 'fx_whistle'
+  | 'fx_all_sfx'
+  | 'tp_nicho_corredor'
+  | 'tp_fundos_salas'
+  | 'tp_coordenacao'
+  | 'add_points_50'
+  | 'collect_all_seeds'
+  | 'grant_spray';
 
 export interface AdminWorldState {
   skyPreset: SkyPreset;
@@ -103,6 +138,7 @@ export interface MultiplayerPlayer {
   emoteAt: number;
   team?: FootballTeam;
   footballPosition?: FootballPosition;
+  invisible?: boolean;
 }
 
 export interface FootballScores {
@@ -451,6 +487,20 @@ export const SHOWCASE_SPACES: ShowcaseSpace[] = [
     ],
     camera: { t: [14.5, 1.4, 52.5], dd: 20, th: -0.95, ph: 1.05 },
     walkSpawn: [14.2, 57.5],
+  },
+  {
+    id: 'coordenacao',
+    title: 'Coordenação e Nicho do Corredor',
+    areaLabel: 'Entrada Oeste · Portas Azuis e Corredor',
+    description:
+      'Mini coordenação logo à esquerda ao entrar pelas portas azuis e, no fim oeste do corredor principal, a parede vermelha afundada com duas portas trancadas e salas grandes ao fundo.',
+    highlights: [
+      'Coordenação equipada com balcão à esquerda das portas azuis',
+      'Parede vermelha recuada no corredor ao lado da Coordenação',
+      'Duas portas trancadas dando acesso a salas grandes com janelas nos fundos',
+    ],
+    camera: { t: [-52.0, 1.4, 2.2], dd: 18, th: -0.95, ph: 1.05 },
+    walkSpawn: [-46.4, 1.2],
   },
 ];
 

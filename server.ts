@@ -31,10 +31,12 @@ function verifyAdminCode(submitted: string): boolean {
 type DoorGroup = 'rua' | 'azul' | 'esc';
 type RoleType = 'aluno' | 'apresentador';
 type AvatarGender = 'masculino' | 'feminino';
-type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap' | 'kick' | 'sit';
+type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap' | 'kick' | 'sit' | 'save';
 type FootballTeam = 'verde' | 'amarelo';
 type FootballPosition = 'goleiro' | 'zagueiro' | 'meia' | 'atacante';
 type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
+type GoalCelebrationType = 'supremo' | 'normal' | 'equipe' | 'contra';
+type SaveCelebrationType = 'defesaca' | 'milagre';
 
 interface AdminWorldState {
   skyPreset: SkyPreset;
@@ -54,6 +56,7 @@ interface PlayerState {
   role: RoleType;
   isAdmin: boolean;
   active: boolean;
+  invisible?: boolean;
   x: number;
   y: number;
   z: number;
@@ -108,6 +111,7 @@ interface RoomState {
   sprayStrokes: SprayStroke[];
   footballScores: FootballScores;
   exhibitionLikes: Record<string, number>;
+  exhibitionImages: Record<string, string>;
   hydratedFromCloud: boolean;
   lastActivity: number;
 }
@@ -169,6 +173,7 @@ function getOrCreateRoom(roomId: string): RoomState {
         'proj-irrigacao': 0,
         'proj-sombrite': 0,
       },
+      exhibitionImages: {},
       hydratedFromCloud: false,
       lastActivity: Date.now(),
     };
@@ -207,7 +212,7 @@ async function startServer() {
   });
 
   const httpServer = createServer(app);
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 131072 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1048576 });
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
@@ -242,6 +247,7 @@ async function startServer() {
     let lastWaterAt = 0;
     let lastCompostAt = 0;
     let lastGoalAt = 0;
+    let lastSaveAt = 0;
     let lastSprayAt = 0;
     let lastAuthAt = 0;
     let lastBellAt = 0;
@@ -295,6 +301,7 @@ async function startServer() {
         sprayStrokes: room.sprayStrokes,
         footballScores: room.footballScores,
         exhibitionLikes: room.exhibitionLikes,
+        exhibitionImages: room.exhibitionImages,
       })
     );
 
@@ -335,7 +342,8 @@ async function startServer() {
 
         case 'move': {
           player.active = Boolean(msg.active);
-          player.x = clampNum(msg.x, -52, 26, player.x);
+          player.invisible = Boolean(msg.invisible) && player.isAdmin;
+          player.x = clampNum(msg.x, -66, 26, player.x);
           player.y = clampNum(msg.y, 0.4, 82, player.y);
           player.z = clampNum(msg.z, -52, 65, player.z);
           player.yaw = clampNum(msg.yaw, -100, 100, player.yaw);
@@ -354,6 +362,7 @@ async function startServer() {
               type: 'player:move',
               id: player.id,
               active: player.active,
+              invisible: player.invisible,
               x: player.x,
               y: player.y,
               z: player.z,
@@ -450,10 +459,17 @@ async function startServer() {
           if (now - lastGoalAt < 1400) return;
           const ballIndex = Number(msg.ballIndex);
           const scoringTeam: FootballTeam = msg.scoringTeam === 'amarelo' ? 'amarelo' : 'verde';
+          const rawGoalType = String(msg.goalType || 'normal');
+          const goalType: GoalCelebrationType =
+            rawGoalType === 'supremo' || rawGoalType === 'contra' || rawGoalType === 'equipe'
+              ? rawGoalType
+              : 'normal';
           if (ballIndex === 0 || ballIndex === 1) {
             lastGoalAt = now;
-            player.goals += 1;
-            player.score += 5;
+            if (goalType !== 'contra') {
+              player.goals += 1;
+              player.score += goalType === 'supremo' ? 8 : 5;
+            }
             const targetKey = ballIndex === 0 ? 'quadra' : 'mini';
             if (scoringTeam === 'verde') {
               room.footballScores[targetKey][0] += 1;
@@ -464,10 +480,33 @@ async function startServer() {
               type: 'ball:scored',
               ballIndex,
               scoringTeam,
+              goalType,
               footballScores: room.footballScores,
               byId: player.id,
               byName: player.name,
               goals: player.goals,
+              score: player.score,
+            });
+          }
+          break;
+        }
+
+        case 'ball:save': {
+          const now = Date.now();
+          if (now - lastSaveAt < 700) return;
+          const ballIndex = Number(msg.ballIndex);
+          const team: FootballTeam = msg.team === 'amarelo' ? 'amarelo' : 'verde';
+          const saveType: SaveCelebrationType = msg.saveType === 'milagre' ? 'milagre' : 'defesaca';
+          if (ballIndex === 0 || ballIndex === 1) {
+            lastSaveAt = now;
+            player.score = Math.min(99999, player.score + (saveType === 'milagre' ? 4 : 2));
+            broadcast(room, {
+              type: 'ball:saved',
+              ballIndex,
+              team,
+              saveType,
+              byId: player.id,
+              byName: player.name,
               score: player.score,
             });
           }
@@ -495,7 +534,8 @@ async function startServer() {
             msg.pose === 'cheer' ||
             msg.pose === 'clap' ||
             msg.pose === 'kick' ||
-            msg.pose === 'sit'
+            msg.pose === 'sit' ||
+            msg.pose === 'save'
               ? msg.pose
               : 'none';
           const bubble = sanitizeText(msg.bubble, 18);
@@ -687,7 +727,7 @@ async function startServer() {
               break;
             }
             case 'summon_all': {
-              const tx = clampNum(msg.x, -47, 18, player.x);
+              const tx = clampNum(msg.x, -65, 18, player.x);
               const tz = clampNum(msg.z, -48, 60, player.z);
               for (const [pid, targetWs] of room.clients.entries()) {
                 if (pid === player.id) continue;
@@ -704,13 +744,71 @@ async function startServer() {
               const targetId = String(msg.targetId || '');
               const targetWs = room.clients.get(targetId);
               const p = room.players.get(targetId);
-              const tx = clampNum(msg.x, -47, 18, 14.5);
+              const tx = clampNum(msg.x, -65, 18, 14.5);
               const tz = clampNum(msg.z, -48, 60, 57.5);
               if (p && targetWs && targetWs.readyState === WebSocket.OPEN) {
                 p.x = tx;
                 p.z = tz;
                 targetWs.send(JSON.stringify({ type: 'admin:teleport', x: tx, z: tz }));
               }
+              break;
+            }
+            case 'ring_bell': {
+              broadcast(room, {
+                type: 'school:bell_rung',
+                byId: player.id,
+                byName: player.name,
+              });
+              break;
+            }
+            case 'fireworks': {
+              const fx = clampNum(msg.x, -65, 22, player.x);
+              const fz = clampNum(msg.z, -52, 62, player.z);
+              broadcast(room, { type: 'admin:fireworks', x: fx, z: fz });
+              break;
+            }
+            case 'mass_pose': {
+              const pose: AvatarPose =
+                msg.pose === 'thumbsup' ||
+                msg.pose === 'wave' ||
+                msg.pose === 'jump' ||
+                msg.pose === 'cheer' ||
+                msg.pose === 'clap' ||
+                msg.pose === 'kick'
+                  ? msg.pose
+                  : 'cheer';
+              const now = Date.now();
+              room.players.forEach((p) => {
+                p.pose = pose;
+                p.poseAt = now;
+              });
+              broadcast(room, { type: 'admin:mass_pose', pose, poseAt: now });
+              break;
+            }
+            case 'grant_spray_all': {
+              broadcast(room, { type: 'admin:grant_spray' });
+              break;
+            }
+            case 'reset_seeds': {
+              broadcast(room, { type: 'admin:reset_seeds' });
+              break;
+            }
+            case 'football_score': {
+              const courtKey = msg.courtKey === 'mini' ? 'mini' : 'quadra';
+              if (msg.reset === true) {
+                room.footballScores = { quadra: [0, 0], mini: [0, 0] };
+              } else {
+                const idx = msg.team === 'amarelo' ? 1 : 0;
+                const delta = clampNum(msg.delta, -10, 10, 1);
+                room.footballScores[courtKey][idx] = Math.max(
+                  0,
+                  room.footballScores[courtKey][idx] + delta
+                );
+              }
+              broadcast(room, {
+                type: 'football:scores_sync',
+                footballScores: room.footballScores,
+              });
               break;
             }
             case 'give_score': {
@@ -727,6 +825,25 @@ async function startServer() {
                   p.score = Math.max(0, Math.min(99999, p.score + amount));
                   broadcast(room, { type: 'player:update', player: p });
                 }
+              }
+              break;
+            }
+            case 'give_goal': {
+              const targetId = String(msg.targetId || '');
+              const amount = clampNum(msg.amount, -20, 20, 1);
+              const p = room.players.get(targetId);
+              if (p) {
+                p.goals = Math.max(0, Math.min(9999, p.goals + amount));
+                broadcast(room, { type: 'player:update', player: p });
+              }
+              break;
+            }
+            case 'set_team': {
+              const targetId = String(msg.targetId || '');
+              const p = room.players.get(targetId);
+              if (p) {
+                p.team = msg.team === 'amarelo' ? 'amarelo' : 'verde';
+                broadcast(room, { type: 'player:update', player: p });
               }
               break;
             }
@@ -756,7 +873,7 @@ async function startServer() {
           const now = Date.now();
           if (now - lastSprayAt < 40) return;
           lastSprayAt = now;
-          const x = clampNum(msg.x, -50, 22, 0);
+          const x = clampNum(msg.x, -66, 22, 0);
           const y = clampNum(msg.y, 0.02, 12, 1);
           const z = clampNum(msg.z, -51, 63, 0);
           const nx = clampNum(msg.nx, -1, 1, 0);
@@ -781,7 +898,7 @@ async function startServer() {
         }
 
         case 'spray:erase': {
-          const ex = clampNum(msg.x, -50, 22, 0);
+          const ex = clampNum(msg.x, -66, 22, 0);
           const ey = clampNum(msg.y, 0, 12, 1);
           const ez = clampNum(msg.z, -51, 63, 0);
           const er = clampNum(msg.radius, 0.15, 1.5, 0.55);
@@ -848,7 +965,7 @@ async function startServer() {
                 const len = Math.hypot(nx, ny, nz) || 1;
                 return {
                   id: sanitizeText(s?.id, 40) || `sp_c_${idx}`,
-                  x: clampNum(s?.x, -50, 22, 0),
+                  x: clampNum(s?.x, -66, 22, 0),
                   y: clampNum(s?.y, 0.02, 12, 1),
                   z: clampNum(s?.z, -51, 63, 0),
                   nx: nx / len,
@@ -888,11 +1005,35 @@ async function startServer() {
             type: 'room:hydrated',
             adoptions: room.adoptions,
             exhibitionLikes: room.exhibitionLikes,
+            exhibitionImages: room.exhibitionImages,
             sprayStrokes: room.sprayStrokes,
             footballScores: room.footballScores,
             gardenHealth: room.gardenHealth,
             compostLevel: room.compostLevel,
             adminWorld: room.adminWorld,
+          });
+          break;
+        }
+
+        case 'exhibition:set_image': {
+          if (!player.isAdmin) return;
+          const projectId = String(msg.projectId || '');
+          if (!Object.prototype.hasOwnProperty.call(room.exhibitionLikes, projectId)) return;
+          const rawUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl.trim() : '';
+          if (rawUrl === '') {
+            delete room.exhibitionImages[projectId];
+          } else {
+            const validImg =
+              /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(rawUrl) &&
+              rawUrl.length <= 350000;
+            if (!validImg) return;
+            room.exhibitionImages[projectId] = rawUrl;
+          }
+          broadcast(room, {
+            type: 'exhibition:image_updated',
+            projectId,
+            dataUrl: room.exhibitionImages[projectId] || '',
+            exhibitionImages: room.exhibitionImages,
           });
           break;
         }

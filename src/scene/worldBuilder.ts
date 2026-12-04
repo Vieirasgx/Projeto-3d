@@ -34,6 +34,7 @@ export interface ChalkboardRef {
 export interface ExhibitionBoardRef {
   id: string;
   title: string;
+  room: string;
   x: number;
   z: number;
 }
@@ -130,6 +131,7 @@ export interface WorldRefs {
   chalkboards: ChalkboardRef[];
   exhibitionBoards: ExhibitionBoardRef[];
   updateChalkboardText: (text: string) => void;
+  updateExhibitionImage: (id: string, dataUrl: string | null) => void;
   updatePodium: (top3: PodiumEntryVisual[]) => void;
   compostPos: { x: number; z: number };
   bellPos: { x: number; z: number };
@@ -152,7 +154,7 @@ export interface WorldRefs {
   seatSpots: SeatSpot[];
 }
 
-export function createTextSprite(text: string, bg = 'rgba(255,255,255,0.9)', width = 3): THREE.Sprite {
+export function createTextSprite(text: string, bg = 'rgba(255,255,255,0.9)', width = 2.0): THREE.Sprite {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
@@ -169,10 +171,15 @@ export function createTextSprite(text: string, bg = 'rgba(255,255,255,0.9)', wid
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true })
+    new THREE.SpriteMaterial({
+      map: tex,
+      depthTest: true,
+      depthWrite: false,
+      transparent: true,
+    })
   );
   sprite.scale.set(width, width / 4, 1);
-  sprite.renderOrder = 9;
+  sprite.renderOrder = 4;
   return sprite;
 }
 
@@ -184,16 +191,16 @@ export function createNameLabelSprite(text: string, isAdmin = false): THREE.Spri
   if (ctx) {
     ctx.clearRect(0, 0, 512, 96);
     const label = text.slice(0, 22);
-    ctx.font = '700 34px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = '700 32px "Plus Jakarta Sans", system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
     ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 6;
+    ctx.shadowBlur = 5;
     ctx.shadowOffsetY = 2;
     ctx.strokeStyle = 'rgba(12, 18, 10, 0.9)';
-    ctx.lineWidth = 8;
+    ctx.lineWidth = 7;
     ctx.strokeText(label, 256, 48);
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
@@ -210,8 +217,8 @@ export function createNameLabelSprite(text: string, isAdmin = false): THREE.Spri
       depthWrite: false,
     })
   );
-  sprite.scale.set(2.25, 0.42, 1);
-  sprite.renderOrder = 9;
+  sprite.scale.set(1.55, 0.29, 1);
+  sprite.renderOrder = 5;
   return sprite;
 }
 
@@ -237,10 +244,15 @@ function createBadgeSprite(label: string, bg = '#1f3b26'): THREE.Sprite {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   const sprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true })
+    new THREE.SpriteMaterial({
+      map: tex,
+      depthTest: true,
+      depthWrite: false,
+      transparent: true,
+    })
   );
-  sprite.scale.set(1.4, 0.56, 1);
-  sprite.renderOrder = 9;
+  sprite.scale.set(1.25, 0.5, 1);
+  sprite.renderOrder = 4;
   return sprite;
 }
 
@@ -249,24 +261,24 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   S.background = new THREE.Color(0x9ccbf0);
   S.fog = new THREE.FogExp2(0x9ccbf0, 0.0021);
 
-  const hemiLight = new THREE.HemisphereLight(0xf6fbff, 0x7b6346, 0.86);
+  const hemiLight = new THREE.HemisphereLight(0xf6fbff, 0x866e50, 0.94);
   S.add(hemiLight);
 
-  const dirLight = new THREE.DirectionalLight(0xfff7e8, 0.92);
+  const dirLight = new THREE.DirectionalLight(0xfff8ec, 1.04);
   dirLight.position.set(-34, 54, 56);
   dirLight.target.position.set(-15, 0, 12);
   S.add(dirLight.target);
   dirLight.castShadow = true;
   Object.assign(dirLight.shadow.camera, {
-    left: -54,
+    left: -68,
     right: 24,
     top: 64,
     bottom: -52,
     far: 185,
   });
   dirLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-  dirLight.shadow.bias = -0.00045;
-  dirLight.shadow.normalBias = 0.04;
+  dirLight.shadow.bias = -0.0006;
+  dirLight.shadow.normalBias = 0.05;
   S.add(dirLight);
 
   const matCache = new Map<number, THREE.MeshLambertMaterial>();
@@ -447,41 +459,79 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
 
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0xa3d4f5,
-    roughness: 0.16,
-    metalness: 0.25,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    roughness: 0.14,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+    side: THREE.DoubleSide,
   });
 
   function win(x: number, z: number, f: 'x' | 'z', w: number, outOffset = 0) {
     const y = 1.1;
     const h = 1.3;
-    const t = 0.07;
+    const t = 0.14;
+    const bar = 0.065;
     const fx = f === 'x';
     const px = fx ? x + outOffset : x;
     const pz = fx ? z : z + outOffset;
 
-    B(fx ? t : w, h, fx ? w : t, 0x222a33, px, y, pz, S, false);
+    // Moldura vazada (peitoril, verga, laterais e travessa central) para permitir enxergar pelo vidro
+    B(fx ? t : w, bar, fx ? w : t, 0x222a33, px, y, pz, S, false);
+    B(fx ? t : w, bar, fx ? w : t, 0x222a33, px, y + h - bar, pz, S, false);
+    const jambH = h - bar * 2;
+    const halfSpan = (w - bar) / 2;
+    B(
+      fx ? t : bar,
+      jambH,
+      fx ? bar : t,
+      0x222a33,
+      px - (fx ? 0 : halfSpan),
+      y + bar,
+      pz - (fx ? halfSpan : 0),
+      S,
+      false
+    );
+    B(
+      fx ? t : bar,
+      jambH,
+      fx ? bar : t,
+      0x222a33,
+      px + (fx ? 0 : halfSpan),
+      y + bar,
+      pz + (fx ? halfSpan : 0),
+      S,
+      false
+    );
+    B(
+      fx ? t + 0.02 : 0.055,
+      jambH,
+      fx ? 0.055 : t + 0.02,
+      0x222a33,
+      px,
+      y + bar,
+      pz,
+      S,
+      false
+    );
+
     const glass = new THREE.Mesh(
-      new THREE.BoxGeometry(fx ? 0.025 : w - 0.18, h - 0.18, fx ? w - 0.18 : 0.025),
+      new THREE.BoxGeometry(fx ? 0.024 : w - bar * 2, jambH, fx ? w - bar * 2 : 0.024),
       glassMat
     );
-    glass.position.set(px + (fx ? Math.sign(outOffset) * 0.024 : 0), y + 0.09 + (h - 0.18) / 2, pz + (!fx ? Math.sign(outOffset) * 0.024 : 0));
+    glass.position.set(px, y + h / 2, pz);
     glass.userData.keep = true;
     S.add(glass);
-    // Vertical mullion slightly shorter than frame so top/bottom faces never overlap
-    B(fx ? t + 0.035 : 0.06, h - 0.08, fx ? 0.06 : t + 0.035, 0x222a33, px, y + 0.04, pz, S, false);
   }
 
-  for (let i = 0; i < 7; i++) win(-6, -7.6 + 2.8 * i, 'x', 1.8, 0.045);
+  for (let i = 0; i < 7; i++) win(-6.2, -7.6 + 2.8 * i, 'x', 1.8, 0);
   for (let i = 0; i < 6; i++) B(0.5, 0.6, 0.9, 0xf5f5f5, -5.73, 1.9, -6.2 + 2.8 * i, S, false);
 
-  B(1.3, 2.2, 0.12, 0x5b3a1e, -8.9, 0, 10.5);
+  B(1.3, 2.2, 0.12, 0x5b3a1e, -8.9, 0, 10.52);
   B(2.4, 0.15, 1.4, 0x7a4a2a, -8.9, 2.5, 10.9);
   B(2, 0.15, 0.8, 0xbbbbbb, -8.9, 0, 10.9, S, false);
   [-41.6].forEach((x) => {
-    B(1.3, 2.2, 0.12, 0x44546a, x, 0, 10.5);
+    B(1.3, 2.2, 0.12, 0x44546a, x, 0, 10.52);
     B(2.4, 0.15, 1.4, 0x7a4a2a, x, 2.5, 10.9);
     B(2, 0.15, 0.8, 0xbbbbbb, x, 0, 10.9, S, false);
   });
@@ -555,6 +605,28 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     return add(m);
   };
 
+  // Extensão da grade metálica dos fundos atrás das salas oeste (-64.5 .. -48.5)
+  {
+    const gm = M(0x2b2f33);
+    B(16.0, 0.08, 0.08, 0x2b2f33, -56.5, 2.1, -16, S, false);
+    B(16.0, 0.08, 0.08, 0x2b2f33, -56.5, 0.15, -16, S, false);
+    for (let x = -51; x >= -63; x -= 3) B(0.14, 2.3, 0.14, 0x2b2f33, x, 0, -16);
+    const nExt = 81;
+    const imExt = new THREE.InstancedMesh(new THREE.BoxGeometry(0.035, 1.95, 0.035), gm, nExt);
+    const oExt = new THREE.Object3D();
+    col(-64.5, -48.5, -16.1, -15.9, 0, 2.3);
+    for (let i = 0; i < nExt; i++) {
+      oExt.position.set(-64.5 + i * 0.2, 1.125, -16);
+      oExt.updateMatrix();
+      imExt.setMatrixAt(i, oExt.matrix);
+    }
+    imExt.computeBoundingSphere();
+    S.add(imExt);
+  }
+
+  // Ampliação oeste do gramado alinhada exatamente em x = -48.5 (sem sobreposição)
+  B(16.0, 0.3, 34.0, 0x6fa34a, -56.5, -0.3, 1.0, S, false);
+
   {
     const H = 3;
     const t = 0.4;
@@ -573,18 +645,54 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       [-21.3, -20.1],
     ];
     const EB = (x0: number, x1: number, z0: number, z1: number, h: number, y: number, c: number) => {
+      if (x1 - x0 < 0.01 || z1 - z0 < 0.01) return null;
       if (c === wc || c === wi) col(x0, x1, z0, z1, y, y + h);
       return B(x1 - x0, h, z1 - z0, c, (x0 + x1) / 2, y, (z0 + z1) / 2);
     };
+    const wallWithWindows = (
+      fixed0: number,
+      fixed1: number,
+      wallAxis: 'z' | 'x',
+      spanStart: number,
+      spanEnd: number,
+      centers: number[],
+      winW = 1.8,
+      color = wc,
+      yLo = 1.1,
+      yHi = 2.4
+    ) => {
+      // wallAxis === 'z' => spans along X (fixed Z range fixed0..fixed1)
+      // wallAxis === 'x' => spans along Z (fixed X range fixed0..fixed1)
+      const sorted = [...centers]
+        .filter((c) => c - winW / 2 >= spanStart + 0.02 && c + winW / 2 <= spanEnd - 0.02)
+        .sort((a, b) => a - b);
+      let cur = spanStart;
+      const emitSeg = (a: number, b: number, h: number, y: number) => {
+        if (b - a < 0.01) return;
+        if (wallAxis === 'z') EB(a, b, fixed0, fixed1, h, y, color);
+        else EB(fixed0, fixed1, a, b, h, y, color);
+      };
+      sorted.forEach((c) => {
+        const w0 = c - winW / 2;
+        const w1 = c + winW / 2;
+        emitSeg(cur, w0, H, 0);
+        emitSeg(w0, w1, yLo, 0);
+        emitSeg(w0, w1, H - yHi, yHi);
+        cur = w1;
+      });
+      emitSeg(cur, spanEnd, H, 0);
+    };
+
     FT(42.5, 0.1, 20, -27.25, 0.006, 0.4, 0xdcd0b8, 0xb9ad94);
-    FT(42.5, 0.11, c1 - c0, -27.25, 0.012, (c0 + c1) / 2, 0xc3c9ca, 0x9fa6a8);
+    const corrEnd = -15.89;
+    FT(corrEnd - xa, 0.11, c1 - c0, (xa + corrEnd) / 2, 0.012, (c0 + c1) / 2, 0xc3c9ca, 0x9fa6a8);
     (
       [
         [0.894, 0.006, 0xf0eee6],
         [0.3, 2.66, 0xf4c542],
       ] as [number, number, number][]
     ).forEach(([h, y, c]) => {
-      EB(xa - 0.05, xb + 0.05, za - 0.05, za + t - 0.03, h, y, c);
+      EB(xa - 0.05, xb + 0.05, za - 0.05, za, h, y, c);
       (y < 1
         ? [
             [xa - 0.05, G[0][0]],
@@ -592,24 +700,109 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
             [G[1][1], xb + 0.05],
           ]
         : [[xa - 0.05, xb + 0.05]]
-      ).forEach(([a, b]) => EB(a, b, zb - t + 0.03, zb + 0.05, h, y, c));
-      // E/W trims butt inside N/S trims so corners never overlap
-      EB(xa - 0.05, xa + t - 0.03, za + t - 0.03, zb - t + 0.03, h, y, c);
-      EB(xb - t + 0.03, xb + 0.05, za + t - 0.03, zb - t + 0.03, h, y, c);
+      ).forEach(([a, b]) => EB(a, b, zb, zb + 0.05, h, y, c));
+      // Friso oeste principal encerra em z = -1.75 (antes do nicho do corredor)
+      EB(xa - 0.05, xa, za, c0 - 0.15, h, y, c);
+      EB(xb, xb + 0.05, za, zb, h, y, c);
     });
-    EB(xa, -20.1, za, za + t, H, 0, wc);
-    EB(-18.3, xb, za, za + t, H, 0, wc);
-    EB(-20.1, -18.3, za, za + t, 1.1, 0, wc);
-    EB(-20.1, -18.3, za, za + t, H - 2.4, 2.4, wc);
-    EB(xa, -47.5, zb - t, zb, H, 0, wc);
-    EB(-45.2, gx0, zb - t, zb, H, 0, wc);
-    EB(gx1, xb, zb - t, zb, H, 0, wc);
-    EB(-47.5, -45.2, zb - t, zb, H - 2.2, 2.2, wc);
-    EB(gx0, gx1, zb - t, zb, H - 2.2, 2.2, wc);
-    EB(xa, xa + t, za, zb, H, 0, wc);
-    EB(xb - t, xb, za, zb, H, 0, wc);
 
-    const cw = (z: number, gs: [number, number, boolean?][]) => {
+    // Parede Norte com recortes reais para todas as 12 janelas
+    const northWinXs = Array.from({ length: 12 }, (_, i) => -44.8 + 3.2 * i);
+    wallWithWindows(za, za + t, 'z', xa, xb, northWinXs, 1.8, wc);
+
+    // Parede Sul com recortes reais para todas as janelas externas (sem portas)
+    const southWinXsLeft = northWinXs.filter((_, i) => i < 8 && ![0, 1, 3, 4, 11].includes(i));
+    const southWinXsRight = northWinXs.filter((_, i) => i >= 8 && ![0, 1, 3, 4, 11].includes(i));
+    EB(xa, -47.5, zb - t, zb, H, 0, wc);
+    EB(-47.5, -45.2, zb - t, zb, H - 2.2, 2.2, wc);
+    wallWithWindows(zb - t, zb, 'z', -45.2, gx0, southWinXsLeft, 1.8, wc);
+    EB(gx0, gx1, zb - t, zb, H - 2.2, 2.2, wc);
+    wallWithWindows(zb - t, zb, 'z', gx1, xb, southWinXsRight, 1.8, wc);
+
+    // Parede Oeste principal até a parede norte do nicho (z = -1.75) e Parede Leste com janelas reais
+    const westWinZs = [-7.5, -4.3];
+    wallWithWindows(xa, xa + t, 'x', za + t, c0 - 0.15, westWinZs, 1.8, wc);
+    const eastWinZs = Array.from({ length: 7 }, (_, i) => -7.6 + 2.8 * i);
+    wallWithWindows(xb - t, xb, 'x', za + t, zb - t, eastWinZs, 1.8, wc);
+
+    // Divisória interna da Coordenação de Pátio (janela plana grande + portinha do lado)
+    EB(xa, xa + t, 2.4, 3.2, H, 0, wi);
+    EB(xa, xa + t, 3.2, 7.4, 0.95, 0, wi);
+    EB(xa, xa + t, 3.2, 7.4, H - 2.35, 2.35, wi);
+    EB(xa, xa + t, 7.4, 8.1, H, 0, wi);
+    EB(xa, xa + t, 8.1, 9.3, H - 2.2, 2.2, wi);
+    EB(xa, xa + t, 9.3, 10.0, H, 0, wi);
+
+    // Balcão e Janela Plana Grande de atendimento (z = 3.2 .. 7.4) sem sobreposição nos cantos
+    B(0.58, 0.07, 4.26, 0x8a5a2b, -48.3, 0.95, 5.3, S, false);
+    B(0.08, 0.06, 4.2, 0x222a33, -48.3, 1.02, 5.3, S, false);
+    B(0.08, 0.06, 4.2, 0x222a33, -48.3, 2.29, 5.3, S, false);
+    B(0.08, 1.21, 0.07, 0x222a33, -48.3, 1.08, 3.24, S, false);
+    B(0.08, 1.21, 0.07, 0x222a33, -48.3, 1.08, 7.36, S, false);
+    const coordGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.03, 1.21, 4.06),
+      new THREE.MeshStandardMaterial({
+        color: 0xa3d4f5,
+        roughness: 0.12,
+        metalness: 0.2,
+        transparent: true,
+        opacity: 0.34,
+      })
+    );
+    coordGlass.position.set(-48.3, 1.68, 5.3);
+    coordGlass.userData.keep = true;
+    S.add(coordGlass);
+
+    // Coordenação de Pátio (x = -54.5 .. -48.5, z = 2.4 .. 10.4) — fechada a oeste
+    const cx0 = -54.5;
+    FT(6.0, 0.1, 8.0, -51.5, 0.006, 6.4, 0xdcd0b8, 0xb9ad94);
+    EB(cx0, xa, 2.4, 2.8, H, 0, wc);
+    wallWithWindows(10.0, 10.4, 'z', cx0, xa, [-51.5], 1.8, wc);
+    EB(cx0, cx0 + t, 2.8, 10.0, H, 0, wc);
+
+    // Nicho afundado no fim oeste do corredor ao lado da Coordenação (x = -48.5 -> -50.5, z = -1.6 .. 2.4)
+    const rxRec = -50.5;
+    const bxWest = -60.5;
+    FT(2.0, 0.11, c1 - c0, -49.5, 0.012, 0.4, 0xc3c9ca, 0x9fa6a8);
+    B(2.0, 0.06, c1 - c0, 0xe9e1d1, -49.5, 2.94, 0.4, S, false);
+    // Parede lateral norte do recuo do corredor (em vermelho)
+    EB(rxRec, xa + t, c0 - 0.15, c0 + 0.15, H, 0, wc);
+    // Parede vermelha recuada em x = -50.5 com 2 portas trancadas lado a lado (z = -0.45 dir e +1.45 esq)
+    EB(rxRec, rxRec + t, c0 + 0.15, -1.15, H, 0, wc);
+    EB(rxRec, rxRec + t, -1.15, 0.25, H - 2.4, 2.4, wc);
+    EB(rxRec, rxRec + t, 0.25, 0.75, H, 0, wc);
+    EB(rxRec, rxRec + t, 0.75, 2.15, H - 2.4, 2.4, wc);
+    EB(rxRec, rxRec + t, 2.15, c1, H, 0, wc);
+
+    // Duas salas grandes trancadas atrás das 2 portas do nicho (x = -60.5 .. -50.5) com janelas reais ao fundo
+    FT(10.0, 0.1, 8.0, -55.5, 0.006, -1.6, 0xdcd0b8, 0xb9ad94);
+    FT(6.0, 0.1, 4.0, -57.5, 0.006, 4.4, 0xdcd0b8, 0xb9ad94);
+    EB(bxWest, rxRec + t, -5.6, -5.2, H, 0, wc);
+    EB(rxRec, rxRec + t, -5.2, c0 - 0.15, H, 0, wc);
+    EB(bxWest, cx0, 6.0, 6.4, H, 0, wc);
+    wallWithWindows(bxWest, bxWest + t, 'x', -5.2, 6.0, [-3.6, -1.3, 1.9, 4.3], 1.6, wc);
+    // Divisória interna separando as duas salas grandes ao fundo
+    EB(bxWest + t, rxRec, 0.35, 0.65, H, 0, wi);
+
+    (
+      [
+        [0.894, 0.006, 0xf0eee6],
+        [0.3, 2.66, 0xf4c542],
+      ] as [number, number, number][]
+    ).forEach(([h, y, c]) => {
+      // Frisos externos da Coordenação (sem invadir cantos)
+      EB(cx0, xa, 10.4, 10.45, h, y, c);
+      EB(cx0 - 0.05, cx0, 6.4, 10.45, h, y, c);
+      // Frisos externos das 2 salas grandes atrás do nicho
+      EB(bxWest - 0.05, rxRec + t + 0.05, -5.65, -5.6, h, y, c);
+      EB(rxRec + t, rxRec + t + 0.05, -5.6, c0 - 0.15, h, y, c);
+      EB(bxWest - 0.05, bxWest, -5.6, 6.45, h, y, c);
+      EB(bxWest, cx0, 6.4, 6.45, h, y, c);
+    });
+    // Portinha azul da Coordenação de Pátio (swing para dentro no -X)
+    mkLeaf('esc', -48.3, 8.1, 1.2, 2.2, 0x2f5f9e, -Math.PI / 2, -1.45, false);
+
+    const cw = (z: number, gs: [number, number, boolean?][], endX = -16.04) => {
       let p = xa + t;
       gs
         .sort((a, b) => a[0] - b[0])
@@ -618,28 +811,40 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
           if (!o) EB(a, b, z - 0.15, z + 0.15, H - 2.4, 2.4, wi);
           p = b;
         });
-      if (p < xb - t) EB(p, xb - t, z - 0.15, z + 0.15, H, 0, wi);
+      if (p < endX) EB(p, endX, z - 0.15, z + 0.15, H, 0, wi);
     };
     const dr = (c: number): [number, number] => [c - 0.7, c + 0.7];
-    cw(c0, [-43.35, -34.8, -27.25, -19.7, -11.15].map(dr));
-    cw(c1, [[xa + t, -44.75, true], ...[-41.6, -34.8, -27.25, -19.7, -11.15].map(dr)]);
+    // Parede do corredor termina em -15.89 dando de frente para as 2 últimas salas ao fundo
+    cw(c0, [-43.35, -34.8, -27.25, -19.7].map(dr));
+    cw(c1, [[xa + t, -44.75, true], ...[-41.6, -34.8, -27.25, -19.7].map(dr)]);
     const n0 = za + t;
     const n1 = c0 - 0.15;
     const s0 = c1 + 0.15;
     const s1 = zb - t;
     // Salas 1 e 2 ampliadas (-31.03 até -15.89 sem divisória central em -23.46)
-    [-38.6, -31.03, -15.89].forEach((x) => EB(x - 0.15, x + 0.15, n0, n1, H, 0, wi));
-    [-44.6, -38.6, -31.03, -15.89].forEach((x) =>
+    [-38.6, -31.03].forEach((x) => EB(x - 0.15, x + 0.15, n0, n1, H, 0, wi));
+    [-44.6, -38.6, -31.03].forEach((x) =>
       EB(x - 0.15, x + 0.15, s0, s1, H, 0, wi)
     );
+    // Parede transversal no fim do corredor (x = -15.89) com 2 portas de frente (-0.6 e +1.4)
+    EB(-16.04, -15.74, n0, -1.3, H, 0, wi);
+    EB(-16.04, -15.74, -1.3, 0.1, H - 2.4, 2.4, wi);
+    EB(-16.04, -15.74, 0.1, 0.7, H, 0, wi);
+    EB(-16.04, -15.74, 0.7, 2.1, H - 2.4, 2.4, wi);
+    EB(-16.04, -15.74, 2.1, s1, H, 0, wi);
+    // Divisória central separando as 2 últimas salas no fundo (-15.74 até -6.4)
+    EB(-15.74, xb - t, 0.25, 0.55, H, 0, wi);
   }
 
-  // Portas trancadas (não abrem) nas salas vazias sem carteiras
+  // Portas trancadas (não abrem) nas salas vazias e no nicho oeste do corredor
   const lockedDoors: LockedDoorRef[] = [];
   {
-    const addLockedDoor = (cx: number, cz: number) => {
+    const addLockedDoor = (cx: number, cz: number, rotated = false) => {
       const doorGrp = new THREE.Group();
       doorGrp.position.set(cx, 0, cz);
+      if (rotated) {
+        doorGrp.rotation.y = Math.PI / 2;
+      }
 
       const leaf = new THREE.Mesh(new THREE.BoxGeometry(1.38, 2.38, 0.09), M(0x5b3a1e));
       leaf.position.y = 1.19;
@@ -667,13 +872,19 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       doorGrp.add(leaf, knobFront, knobBack, lockPlate, hit);
       S.add(doorGrp);
 
-      col(cx - 0.7, cx + 0.7, cz - 0.14, cz + 0.14, 0, 2.4);
+      if (rotated) {
+        col(cx - 0.14, cx + 0.14, cz - 0.7, cz + 0.7, 0, 2.4);
+      } else {
+        col(cx - 0.7, cx + 0.7, cz - 0.14, cz + 0.14, 0, 2.4);
+      }
       lockedDoors.push({ x: cx, z: cz });
     };
 
-    // Salas vazias do bloco norte (c0 = -1.6) e sul (c1 = 2.4)
-    [-43.35, -34.8, -11.15].forEach((cx) => addLockedDoor(cx, -1.6));
-    [-41.6, -34.8, -11.15].forEach((cx) => addLockedDoor(cx, 2.4));
+    // Salas vazias laterais + 2 últimas salas no fundo leste + 2 portas no nicho oeste do corredor
+    [-43.35, -34.8].forEach((cx) => addLockedDoor(cx, -1.6));
+    [-41.6, -34.8].forEach((cx) => addLockedDoor(cx, 2.4));
+    [-0.6, 1.4].forEach((cz) => addLockedDoor(-15.89, cz, true));
+    [-0.45, 1.45].forEach((cz) => addLockedDoor(-50.3, cz, true));
   }
 
   const telhado = new THREE.Group();
@@ -683,7 +894,11 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     r1.rotation.x = 0.114;
     const r2 = B(43.8, 0.2, 11.1, 0xa9a9a2, -27.25, 3.57, -5.11);
     r2.rotation.x = -0.114;
-    telhado.add(r1, r2);
+    // Telhados planos ajustados sem tocar o beiral de r1/r2 em x = -49.15
+    const rCoord = B(5.55, 0.22, 8.3, 0xa9a9a2, -51.925, 2.98, 6.4);
+    const rRearNorth = B(10.55, 0.22, 8.4, 0xa9a9a2, -55.425, 2.98, -1.6);
+    const rRearSouth = B(6.2, 0.22, 4.0, 0xa9a9a2, -57.6, 2.98, 4.6);
+    telhado.add(r1, r2, rCoord, rRearNorth, rRearSouth);
   }
   const sh2 = new THREE.Shape();
   sh2.moveTo(-10, 0);
@@ -702,12 +917,14 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
 
   for (let i = 0; i < 12; i++) {
     const x = -44.8 + 3.2 * i;
-    win(x, -9.6, 'z', 1.8, i === 8 ? 0.2 : -0.045);
-    if (![0, 1, 3, 4, 11].includes(i)) win(x, 10.4, 'z', 1.8, 0.045);
+    win(x, -9.4, 'z', 1.8, 0);
+    if (![0, 1, 3, 4, 11].includes(i)) win(x, 10.2, 'z', 1.8, 0);
   }
-  for (let i = 0; i < 7; i++) win(-48.5, -7.6 + 2.8 * i, 'x', 1.8, -0.045);
+  [-7.5, -4.3].forEach((wz) => win(-48.3, wz, 'x', 1.8, 0));
+  win(-51.5, 10.2, 'z', 1.8, 0);
+  [-3.6, -1.3, 1.9, 4.3].forEach((wz) => win(-60.3, wz, 'x', 1.6, 0));
 
-  B(1.3, 2.2, 0.12, 0x5b3a1e, -31.7, 0, 10.5);
+  B(1.3, 2.2, 0.12, 0x5b3a1e, -31.7, 0, 10.52);
   B(2.4, 0.15, 1.4, 0x7a4a2a, -31.7, 2.5, 10.9);
   B(2, 0.15, 0.8, 0xbbbbbb, -31.7, 0, 10.9, S, false);
   B(2.4, 0.15, 1.4, 0x7a4a2a, -20.7, 2.5, 10.9);
@@ -871,13 +1088,44 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   sala(-15.89, -5.5, [-8.1, -6.5, -4.9, -3.3], 'Sala 1', 0);
   sala(-15.89, 6.3, [3.9, 5.5, 7.1, 8.7], 'Sala 2', 1);
 
-  // Painéis da Exposição de Trabalhos dos Alunos dentro das Salas 1 e 2
+  // Mobília da Coordenação de Pátio (caminho central livre para o nicho das portas dos fundos)
+  {
+    B(0.85, 0.06, 2.6, 0x8a5a2b, -50.3, 0.72, 5.3, S, true);
+    B(0.7, 0.72, 2.4, 0x6b6b6b, -50.3, 0, 5.3, S, false);
+    col(-50.85, -49.75, 3.9, 6.7, 0, 0.85);
+    // Monitor e teclado na mesa da Coordenação
+    B(0.06, 0.38, 0.56, 0x1e293b, -50.28, 0.84, 5.15, S, false);
+    B(0.16, 0.08, 0.18, 0x334155, -50.28, 0.78, 5.15, S, false);
+    B(0.18, 0.03, 0.44, 0x475569, -50.56, 0.78, 5.15, S, false);
+    // Cadeira do coordenador
+    B(0.46, 0.05, 0.46, 0x1e3a8a, -51.45, 0.42, 5.3, S, false);
+    B(0.05, 0.46, 0.46, 0x1e3a8a, -51.66, 0.46, 5.3, S, false);
+    Y(0.04, 0.42, 0x334155, -51.45, 0, 5.3, S, false);
+    seatSpots.push({ x: -51.45, z: 5.3, yaw: Math.PI / 2 });
+    // Armário de arquivos encostado na parede norte
+    B(1.4, 1.55, 0.72, 0x64748b, -52.6, 0, 3.25, S, true);
+    col(-53.35, -51.85, 2.85, 3.65, 0, 1.6);
+    // Banco de espera encostado na parede sul
+    B(2.1, 0.44, 0.55, 0x8a5a2b, -52.5, 0, 9.45, S, true);
+    col(-53.6, -51.4, 9.1, 9.8, 0, 0.55);
+    seatSpots.push({ x: -52.5, z: 9.45, yaw: 0 });
+  }
+
+  // Painéis da Exposição dentro das Salas 1 e 2 (vazios por padrão; somente administradores colocam imagem)
   const exhibitionBoards: ExhibitionBoardRef[] = [];
+  const exhibitionFaceSlots = new Map<
+    string,
+    {
+      faceMat: THREE.MeshBasicMaterial;
+      blankTex: THREE.CanvasTexture;
+      customTex: THREE.Texture | null;
+    }
+  >();
   {
     const exCoords: { x: number; y: number; z: number; ry: number }[] = [
-      { x: -24.0, y: 1.6, z: -9.16, ry: 0 },
+      { x: -30.84, y: 1.6, z: -5.5, ry: Math.PI / 2 },
       { x: -23.5, y: 1.6, z: -1.79, ry: Math.PI },
-      { x: -24.0, y: 1.6, z: 9.96, ry: Math.PI },
+      { x: -30.84, y: 1.6, z: 6.3, ry: Math.PI / 2 },
       { x: -23.5, y: 1.6, z: 2.59, ry: 0 },
     ];
 
@@ -896,52 +1144,83 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       cv.height = 280;
       const ctx = cv.getContext('2d');
       if (ctx) {
-        ctx.fillStyle = '#fafcf6';
+        ctx.fillStyle = '#f8faf5';
         ctx.fillRect(0, 0, 512, 280);
-        ctx.fillStyle = proj.accentColor;
-        ctx.fillRect(0, 0, 512, 68);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 24px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(`EXPOSIÇÃO · ${proj.room.toUpperCase()}`, 24, 34);
-
-        ctx.fillStyle = '#1f2e18';
-        ctx.font = 'bold 26px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText(proj.title.slice(0, 34), 24, 114);
-
-        ctx.fillStyle = '#475569';
-        ctx.font = '600 18px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText(proj.authors.slice(0, 42), 24, 154);
-
-        ctx.fillStyle = proj.accentColor;
-        ctx.fillRect(24, 186, 464, 3);
-        ctx.fillStyle = '#334155';
-        ctx.font = '600 19px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText('Clique ou aperte [E] para ver o projeto', 24, 230);
+        ctx.strokeStyle = '#d4dec9';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(10, 10, 492, 260);
       }
 
-      const tex = new THREE.CanvasTexture(cv);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = maxAnisotropy;
-      const face = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.98, 1.04),
-        new THREE.MeshBasicMaterial({
-          map: tex,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-        })
-      );
+      const blankTex = new THREE.CanvasTexture(cv);
+      blankTex.colorSpace = THREE.SRGBColorSpace;
+      blankTex.anisotropy = maxAnisotropy;
+      const faceMat = new THREE.MeshBasicMaterial({
+        map: blankTex,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(1.98, 1.04), faceMat);
       face.position.z = 0.036;
       face.userData.keep = true;
       face.userData.exhibitionId = proj.id;
 
       g.add(frame, face);
       S.add(g);
-      exhibitionBoards.push({ id: proj.id, title: proj.title, x: pos.x, z: pos.z });
+      exhibitionFaceSlots.set(proj.id, { faceMat, blankTex, customTex: null });
+      exhibitionBoards.push({
+        id: proj.id,
+        title: `Quadro ${idx + 1}`,
+        room: proj.room,
+        x: pos.x,
+        z: pos.z,
+      });
     });
   }
+
+  const updateExhibitionImage = (id: string, dataUrl: string | null) => {
+    const slot = exhibitionFaceSlots.get(id);
+    if (!slot) return;
+    if (!dataUrl) {
+      if (slot.customTex) {
+        slot.customTex.dispose();
+        slot.customTex = null;
+      }
+      slot.faceMat.map = slot.blankTex;
+      slot.faceMat.needsUpdate = true;
+      return;
+    }
+
+    const img = new Image();
+    img.onload = () => {
+      const slotNow = exhibitionFaceSlots.get(id);
+      if (!slotNow) return;
+      const cv = document.createElement('canvas');
+      cv.width = 768;
+      cv.height = 420;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#f8faf5';
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        const scale = Math.min(cv.width / Math.max(1, img.width), cv.height / Math.max(1, img.height));
+        const dw = img.width * scale;
+        const dh = img.height * scale;
+        const dx = (cv.width - dw) / 2;
+        const dy = (cv.height - dh) / 2;
+        ctx.drawImage(img, dx, dy, dw, dh);
+      }
+      const nextTex = new THREE.CanvasTexture(cv);
+      nextTex.colorSpace = THREE.SRGBColorSpace;
+      nextTex.anisotropy = maxAnisotropy;
+      if (slotNow.customTex) {
+        slotNow.customTex.dispose();
+      }
+      slotNow.customTex = nextTex;
+      slotNow.faceMat.map = nextTex;
+      slotNow.faceMat.needsUpdate = true;
+    };
+    img.src = dataUrl;
+  };
 
   // Mini quadra descoberta
   {
@@ -1469,8 +1748,8 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     );
     m.position.set(-46.2, 2.66, 36.2);
     add(m);
-    [-48.46, -43.94].forEach((x) => B(0.08, 0.2, 51.6, 0x6b5a2b, x, 2.48, 36.2, S, false));
-    [12, 20, 28, 36, 44, 52, 60].forEach((z) => B(4.7, 0.1, 0.14, 0x6b5a2b, -46.2, 2.5, z, S, false));
+    [-48.46, -43.94].forEach((x) => B(0.08, 0.18, 51.6, 0x6b5a2b, x, 2.44, 36.2, S, false));
+    [12, 20, 28, 36, 44, 52, 60].forEach((z) => B(4.7, 0.1, 0.14, 0x6b5a2b, -46.2, 2.48, z, S, false));
   }
   [12, 20, 28, 36, 44, 52, 60].forEach((z) =>
     [-48.2, -44.2].forEach((x) => Y(0.06, 2.6, 0x6b5a2b, x, 0, z))
@@ -1498,9 +1777,9 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     [-21.7, 61.3, 1.3],
   ].forEach((a, i) => tree(a[0], a[1], a[2], i));
 
-  mkLeaf('esc', -21.3, 10.2, 1.2, 2.2, 0x44546a, 0, -1.5, false);
-  mkLeaf('esc', -47.5, 10.2, 1.15, 2.2, 0x44546a, 0, -1.5, false);
-  mkLeaf('esc', -45.2, 10.2, 1.15, 2.2, 0x44546a, Math.PI, 1.5, false);
+  mkLeaf('esc', -21.3, 10.2, 1.2, 2.2, 0x2f5f9e, 0, -1.5, false);
+  mkLeaf('esc', -47.5, 10.2, 1.15, 2.2, 0x2f5f9e, 0, -1.5, false);
+  mkLeaf('esc', -45.2, 10.2, 1.15, 2.2, 0x2f5f9e, Math.PI, 1.5, false);
 
   col(-27.15, 15.15, -44.15, -43.85, 0, 1.5);
   col(-27.15, -26.85, -44, -20, 0, 1.5);
@@ -1691,9 +1970,11 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   }
 
   // Plaquinhas discretas ao lado das portas das salas e torre (sem placas gigantes ou óbvias)
-  wallSign('Sala 1 (Ampliada)', -18.2, 1.75, -1.43, 0, 0.92, 0.25);
-  wallSign('Sala 2 (Ampliada)', -18.2, 1.75, 2.23, Math.PI, 0.92, 0.25);
-  wallSign('Entrada', -22.25, 1.85, 10.45, 0, 0.88, 0.28);
+  wallSign('Sala 1 (Ampliada)', -18.2, 1.75, -1.41, 0, 0.92, 0.25);
+  wallSign('Sala 2 (Ampliada)', -18.2, 1.75, 2.21, Math.PI, 0.92, 0.25);
+  wallSign('Entrada', -22.25, 1.85, 10.46, 0, 0.88, 0.28);
+  wallSign('Coordenação de Pátio', -48.04, 2.66, 5.3, Math.PI / 2, 2.35, 0.46, 'Atendimento · Entrada & Pátio');
+  wallSign('Coordenação de Pátio', -51.4, 2.18, 10.47, 0, 2.05, 0.42, 'Janela Externa');
   wallSign('Banheiro', -29.8, 1.85, 30.18, 0, 0.86, 0.28);
   wallSign('Sala 3', -31.2, 1.85, 42.18, 0, 0.76, 0.25);
   wallSign('Sala 4', -18.8, 1.85, 42.18, 0, 0.76, 0.25);
@@ -2509,7 +2790,8 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     addInteractPad(17.7, 57.5, 0.068, 1.05, 0x3f7a2a);
     addInteractPad(-37.0, -14.8, 0.036, 1.05, 0x2f6fa8);
     addInteractPad(-20.7, 11.4, 0.068, 0.95, 0x3f7a2a);
-    addInteractPad(-46.35, 11.4, 0.068, 0.95, 0x3f7a2a);
+    addInteractPad(-46.35, 11.4, 0.068, 0.95, 0x2f6fa8);
+    addInteractPad(-47.5, 8.7, 0.068, 0.72, 0x2f6fa8);
     // Sino da escola
     addInteractPad(bellPos.x + 0.2, bellPos.z + 1.05, 0.036, 0.85, 0xd4a017);
     // Composteira e Torre d'água
@@ -2532,6 +2814,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     chalkboards,
     exhibitionBoards,
     updateChalkboardText,
+    updateExhibitionImage,
     updatePodium,
     compostPos,
     bellPos,

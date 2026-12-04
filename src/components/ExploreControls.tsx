@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Bell,
   BookOpen,
@@ -21,7 +23,7 @@ import {
   ThumbsUp,
   X,
 } from 'lucide-react';
-import { AvatarPose, FootballTeam, QUICK_GESTURES } from '../scene/data';
+import { AvatarPose, FootballPosition, FootballTeam, QUICK_GESTURES } from '../scene/data';
 import { ProximityAction } from '../scene/worldBuilder';
 import { SprayStudioBar } from './SprayStudioBar';
 
@@ -40,6 +42,7 @@ interface ExploreControlsProps {
   nearbyBallDist: number | null;
   isSitting: boolean;
   footballTeam: FootballTeam;
+  footballPosition: FootballPosition;
   footballScores: { quadra: [number, number]; mini: [number, number] };
   photoMode: boolean;
   isReacting: boolean;
@@ -48,6 +51,7 @@ interface ExploreControlsProps {
   onJoystickMove: (x: number, y: number) => void;
   onJump: () => void;
   onKickBall: () => void;
+  onGoalkeeperDive: (dir: -1 | 0 | 1) => void;
   onStandUp: () => void;
   onVerticalMove: (dir: -1 | 0 | 1) => void;
   onTriggerContextAction: () => void;
@@ -63,6 +67,7 @@ interface ExploreControlsProps {
   onTogglePhotoMode: () => void;
   onCapturePhoto: () => void;
   onFlipPhotoAngle: () => void;
+  onTapWorld?: (clientX: number, clientY: number) => void;
 }
 
 function renderContextIcon(kind: ProximityAction['kind']) {
@@ -129,6 +134,7 @@ export function ExploreControls({
   nearbyBallDist,
   isSitting,
   footballTeam,
+  footballPosition,
   footballScores,
   photoMode,
   isReacting,
@@ -137,6 +143,7 @@ export function ExploreControls({
   onJoystickMove,
   onJump,
   onKickBall,
+  onGoalkeeperDive,
   onStandUp,
   onVerticalMove,
   onTriggerContextAction,
@@ -152,32 +159,35 @@ export function ExploreControls({
   onTogglePhotoMode,
   onCapturePhoto,
   onFlipPhotoAngle,
+  onTapWorld,
 }: ExploreControlsProps) {
-  const joyRef = useRef<HTMLDivElement>(null);
   const joyPointerIdRef = useRef<number | null>(null);
+  const joyOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const joyStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const joyMovedRef = useRef(false);
+  const [joyOrigin, setJoyOrigin] = useState<{ x: number; y: number } | null>(null);
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [gesturesOpen, setGesturesOpen] = useState(false);
 
   if (!visible) return null;
 
-  const updateJoystick = (clientX: number, clientY: number) => {
-    const el = joyRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    let x = (clientX - r.left - r.width / 2) / (r.width / 2);
-    let y = (clientY - r.top - r.height / 2) / (r.height / 2);
-    const len = Math.hypot(x, y);
-    if (len > 1) {
-      x /= len;
-      y /= len;
-    }
-    const maxRadius = Math.max(24, r.width * 0.3);
-    setKnobOffset({ x: x * maxRadius, y: y * maxRadius });
-    onJoystickMove(x, y);
+  const MAX_JOY_RADIUS = 42;
+
+  const clampOrigin = (x: number, y: number) => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 400;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 700;
+    return {
+      x: Math.max(44, Math.min(w * 0.5 - 32, x)),
+      y: Math.max(72, Math.min(h - 44, y)),
+    };
   };
 
   const resetJoystick = () => {
     joyPointerIdRef.current = null;
+    joyOriginRef.current = null;
+    joyStartRef.current = null;
+    joyMovedRef.current = false;
+    setJoyOrigin(null);
     setKnobOffset({ x: 0, y: 0 });
     onJoystickMove(0, 0);
   };
@@ -273,49 +283,104 @@ export function ExploreControls({
         />
       )}
 
-      {/* Left Thumb: Clean Minimal Translucent Analog Stick (Mobile / Tablet only) */}
+      {/* Left Half: Floating Dynamic-Following Analog Stick (Mobile / Tablet only) */}
       {showTouchControls && (
-        <div
-          className={`fixed left-[max(0.75rem,env(safe-area-inset-left))] sm:left-[max(1.25rem,env(safe-area-inset-left))] z-20 ${
-            photoMode
-              ? 'bottom-[calc(8.5rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] [@media(max-height:500px)]:bottom-[calc(5.2rem+env(safe-area-inset-bottom))]'
-              : 'bottom-[calc(0.9rem+env(safe-area-inset-bottom))]'
-          }`}
-        >
+        <>
           <div
-            ref={joyRef}
+            aria-label="Área do analógico de movimento"
             onPointerDown={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              const origin = clampOrigin(e.clientX, e.clientY);
               joyPointerIdRef.current = e.pointerId;
+              joyOriginRef.current = origin;
+              joyStartRef.current = { x: e.clientX, y: e.clientY, time: performance.now() };
+              joyMovedRef.current = false;
+              setJoyOrigin(origin);
+              setKnobOffset({ x: 0, y: 0 });
               try {
                 e.currentTarget.setPointerCapture(e.pointerId);
               } catch {
                 // Ignore
               }
-              updateJoystick(e.clientX, e.clientY);
             }}
             onPointerMove={(e) => {
-              if (joyPointerIdRef.current === e.pointerId) {
-                updateJoystick(e.clientX, e.clientY);
+              if (joyPointerIdRef.current !== e.pointerId || !joyOriginRef.current) return;
+              const start = joyStartRef.current;
+              if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 7) {
+                joyMovedRef.current = true;
+              }
+              const dx = e.clientX - joyOriginRef.current.x;
+              const dy = e.clientY - joyOriginRef.current.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist > MAX_JOY_RADIUS) {
+                const nx = dx / dist;
+                const ny = dy / dist;
+                const kx = nx * MAX_JOY_RADIUS;
+                const ky = ny * MAX_JOY_RADIUS;
+                const nextOrigin = clampOrigin(e.clientX - kx, e.clientY - ky);
+                joyOriginRef.current = nextOrigin;
+                setJoyOrigin(nextOrigin);
+                setKnobOffset({ x: kx, y: ky });
+                onJoystickMove(nx, ny);
+              } else {
+                setKnobOffset({ x: dx, y: dy });
+                onJoystickMove(dx / MAX_JOY_RADIUS, dy / MAX_JOY_RADIUS);
               }
             }}
             onPointerUp={(e) => {
-              if (joyPointerIdRef.current === e.pointerId) {
-                resetJoystick();
+              if (joyPointerIdRef.current !== e.pointerId) return;
+              const start = joyStartRef.current;
+              const wasQuickTap =
+                !joyMovedRef.current &&
+                start !== null &&
+                performance.now() - start.time < 260;
+              const tapX = e.clientX;
+              const tapY = e.clientY;
+              resetJoystick();
+              if (wasQuickTap) {
+                onTapWorld?.(tapX, tapY);
               }
             }}
             onPointerCancel={resetJoystick}
             onLostPointerCapture={resetJoystick}
-            aria-label="Analógico de movimento"
-            className="relative w-24 h-24 sm:w-28 sm:h-28 [@media(max-height:500px)]:w-20 [@media(max-height:500px)]:h-20 rounded-full bg-[#fafcf6]/45 dark:bg-[#182215]/55 border-2 border-[#3f7a2a]/65 dark:border-[#8fce6a]/65 flex items-center justify-center touch-none select-none shadow-md cursor-grab active:cursor-grabbing"
-          >
+            className={`fixed left-0 w-1/2 z-10 touch-none select-none ${
+              photoMode || (hasSpray && sprayActive) ? 'bottom-0 h-[54%]' : 'top-12 bottom-0'
+            }`}
+          />
+
+          {/* Subtle Resting Ring when idle */}
+          {!joyOrigin && (
             <div
-              style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
-              className="w-10 h-10 sm:w-11 sm:h-11 [@media(max-height:500px)]:w-8 [@media(max-height:500px)]:h-8 rounded-full bg-[#3f7a2a]/90 dark:bg-[#8fce6a]/90 pointer-events-none shadow-sm"
-            />
-          </div>
-        </div>
+              aria-hidden="true"
+              className={`pointer-events-none fixed left-[max(0.95rem,env(safe-area-inset-left))] sm:left-[max(1.25rem,env(safe-area-inset-left))] z-15 ${
+                photoMode
+                  ? 'bottom-[calc(8.5rem+env(safe-area-inset-bottom))] sm:bottom-[calc(1rem+env(safe-area-inset-bottom))] [@media(max-height:500px)]:bottom-[calc(5.2rem+env(safe-area-inset-bottom))]'
+                  : 'bottom-[calc(1rem+env(safe-area-inset-bottom))]'
+              }`}
+            >
+              <div className="w-22 h-22 sm:w-24 sm:h-24 [@media(max-height:500px)]:w-20 [@media(max-height:500px)]:h-20 rounded-full bg-[#fafcf6]/30 dark:bg-[#182215]/35 border-2 border-[#3f7a2a]/45 dark:border-[#8fce6a]/45 flex items-center justify-center">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 [@media(max-height:500px)]:w-8 [@media(max-height:500px)]:h-8 rounded-full bg-[#3f7a2a]/65 dark:bg-[#8fce6a]/65" />
+              </div>
+            </div>
+          )}
+
+          {/* Active Dynamic Following Joystick */}
+          {joyOrigin && (
+            <div
+              aria-hidden="true"
+              style={{ left: joyOrigin.x, top: joyOrigin.y }}
+              className="pointer-events-none fixed -translate-x-1/2 -translate-y-1/2 z-20"
+            >
+              <div className="w-24 h-24 rounded-full bg-[#fafcf6]/45 dark:bg-[#182215]/55 border-2 border-[#3f7a2a]/75 dark:border-[#8fce6a]/75 flex items-center justify-center shadow-lg">
+                <div
+                  style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
+                  className="w-10 h-10 rounded-full bg-[#3f7a2a]/95 dark:bg-[#8fce6a]/95 shadow-sm"
+                />
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Right Thumb: Multi-Touch onPointerDown Controls */}
@@ -449,6 +514,68 @@ export function ExploreControls({
               <Camera className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" aria-hidden="true" />
             </button>
           </div>
+
+          {/* Dedicated Goalkeeper Save & Dive Mechanics Bar */}
+          {activeCourt !== null && footballPosition === 'goleiro' && (
+            <div className="flex items-center gap-1.5 bg-[#fafcf6] dark:bg-[#182215] border-2 border-[#d97706] rounded-2xl p-1 shadow-lg">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onGoalkeeperDive(-1);
+                }}
+                aria-label="Defender para a esquerda"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl flex items-center gap-1 bg-[#1e4e79] text-white active:scale-95 transition-transform text-xs font-bold touch-none cursor-pointer"
+              >
+                {!showTouchControls && (
+                  <kbd className="px-1 py-0.5 rounded bg-black/25 font-[var(--font-mono)] text-[10px]">
+                    Q
+                  </kbd>
+                )}
+                <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Def. Esq</span>
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onGoalkeeperDive(0);
+                }}
+                aria-label="Defender saída frontal"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl flex items-center gap-1 bg-[#d97706] text-white active:scale-95 transition-transform text-xs font-bold touch-none cursor-pointer"
+              >
+                {!showTouchControls && (
+                  <kbd className="px-1 py-0.5 rounded bg-black/25 font-[var(--font-mono)] text-[10px]">
+                    C
+                  </kbd>
+                )}
+                <Shield className="w-4 h-4" aria-hidden="true" />
+                <span>Defender</span>
+              </button>
+
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onGoalkeeperDive(1);
+                }}
+                aria-label="Defender para a direita"
+                className="min-h-[44px] px-2.5 sm:px-3 rounded-xl flex items-center gap-1 bg-[#1e4e79] text-white active:scale-95 transition-transform text-xs font-bold touch-none cursor-pointer"
+              >
+                {!showTouchControls && (
+                  <kbd className="px-1 py-0.5 rounded bg-black/25 font-[var(--font-mono)] text-[10px]">
+                    R
+                  </kbd>
+                )}
+                <span>Def. Dir</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {/* Primary Instant-Touch Gameplay Row (or Clickable Key Prompts on Chromebook/PC) */}
           <div className="flex items-center gap-2">

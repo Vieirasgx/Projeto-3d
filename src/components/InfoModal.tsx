@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Award, BookOpen, CheckCircle2, PenLine, Recycle, Star, Volume2, X } from 'lucide-react';
+import { ChangeEvent, useEffect, useState } from 'react';
+import { Award, BookOpen, CheckCircle2, ImagePlus, PenLine, Recycle, Star, Trash2, X } from 'lucide-react';
 import {
   COMPOST_SORT_ITEMS,
   CompostSortItem,
@@ -29,37 +29,63 @@ export type ModalState =
 
 interface InfoModalProps {
   modal: ModalState;
+  isAdmin?: boolean;
   exhibitionLikes?: Record<string, number>;
+  exhibitionImages?: Record<string, string>;
   likedProjects?: string[];
   onClose: () => void;
   onAdoptTire: (index: number, name: string) => void;
   onWriteChalkboard: (text: string) => void;
   onLikeExhibition?: (projectId: string) => void;
+  onSetExhibitionImage?: (projectId: string, dataUrl: string) => void;
   onCompostChallengeComplete?: (correctCount: number) => void;
   onQuickCompostAdd?: () => void;
   onAnswerTour: (stopIndex: number, optionIndex: number) => void;
   onNextTourStop: (nextIndex: number) => void;
 }
 
-function speakPtBr(text: string) {
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'pt-BR';
-    window.speechSynthesis.speak(u);
-  } catch {
-    // Ignore
-  }
+function compressExhibitionImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Imagem inválida'));
+      img.onload = () => {
+        const maxSide = 768;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height, 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas indisponível'));
+          return;
+        }
+        ctx.fillStyle = '#f8faf5';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 export function InfoModal({
   modal,
+  isAdmin = false,
   exhibitionLikes = {},
+  exhibitionImages = {},
   likedProjects = [],
   onClose,
   onAdoptTire,
   onWriteChalkboard,
   onLikeExhibition,
+  onSetExhibitionImage,
   onCompostChallengeComplete,
   onQuickCompostAdd,
   onAnswerTour,
@@ -73,6 +99,7 @@ export function InfoModal({
   const [compostCorrect, setCompostCorrect] = useState(0);
   const [compostFeedback, setCompostFeedback] = useState<string | null>(null);
   const [compostDone, setCompostDone] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
 
   useEffect(() => {
     if (modal?.type === 'tire') {
@@ -80,6 +107,8 @@ export function InfoModal({
       setEditingAdoption(false);
     } else if (modal?.type === 'chalkboard') {
       setChalkInput(modal.currentText || '');
+    } else if (modal?.type === 'exhibition') {
+      setImageUploadError(null);
     } else if (modal?.type === 'compost_challenge') {
       const shuffled = [...COMPOST_SORT_ITEMS].sort(() => Math.random() - 0.5).slice(0, 3);
       setCompostQuizItems(shuffled);
@@ -143,7 +172,8 @@ export function InfoModal({
             )}
             {modal.type === 'water_tower' && 'Torre de água'}
             {modal.type === 'chalkboard' && 'Lousa da Sala de Aula'}
-            {modal.type === 'exhibition' && exhibitionProject?.title}
+            {modal.type === 'exhibition' &&
+              (exhibitionProject ? `Quadro na Parede (${exhibitionProject.room})` : 'Quadro na Parede')}
             {modal.type === 'compost_challenge' && 'Desafio da Composteira'}
             {modal.type === 'certificate' && 'Certificado de Visitante'}
             {modal.type === 'tour_question' &&
@@ -285,26 +315,77 @@ export function InfoModal({
         </form>
       )}
 
-      {/* Exhibition Project Modal with Star Vote */}
+      {/* Blank Exhibition Wall Frame (Admin-Only Image Upload) */}
       {modal.type === 'exhibition' && exhibitionProject && (() => {
         const alreadyLiked = likedProjects.includes(exhibitionProject.id);
         const totalLikes = exhibitionLikes[exhibitionProject.id] ?? 0;
+        const currentImage = exhibitionImages[exhibitionProject.id] || '';
+        const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file || !onSetExhibitionImage) return;
+          setImageUploadError(null);
+          try {
+            const compressed = await compressExhibitionImage(file);
+            onSetExhibitionImage(exhibitionProject.id, compressed);
+          } catch {
+            setImageUploadError('Não foi possível carregar essa imagem.');
+          }
+        };
         return (
           <div className="mt-3 space-y-3 text-sm leading-relaxed">
-            <div className="text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a]">
-              {exhibitionProject.room} · {exhibitionProject.authors}
-            </div>
-            <p>{exhibitionProject.summary}</p>
-            <ul className="space-y-1.5 text-xs bg-[#e6eedb]/70 dark:bg-[#23321f] p-3.5 rounded-xl">
-              {exhibitionProject.details.map((d) => (
-                <li key={d} className="flex items-start gap-2">
-                  <span className="font-bold text-[#3f7a2a] dark:text-[#8fce6a]">·</span>
-                  <span>{d}</span>
-                </li>
-              ))}
-            </ul>
+            {currentImage ? (
+              <div className="overflow-hidden rounded-xl border border-[#3f7a2a]/25 dark:border-[#8fce6a]/25 bg-[#f8faf5] dark:bg-[#121a10]">
+                <img
+                  src={currentImage}
+                  alt={`Imagem do quadro da ${exhibitionProject.room}`}
+                  className="w-full max-h-64 object-contain"
+                />
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 bg-[#e6eedb]/45 dark:bg-[#23321f]/60 px-4 py-8 text-center space-y-1">
+                <p className="font-semibold text-sm">Quadro vazio no momento.</p>
+                {!isAdmin && (
+                  <p className="text-xs opacity-75">
+                    Apenas administradores podem adicionar imagens neste quadro.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {imageUploadError && (
+              <p className="text-xs font-semibold text-[#991b1b] dark:text-[#fca5a5]">
+                {imageUploadError}
+              </p>
+            )}
+
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {onLikeExhibition && (
+              {isAdmin && onSetExhibitionImage && (
+                <>
+                  <label className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] hover:opacity-95 cursor-pointer">
+                    <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                    <span>{currentImage ? 'Trocar imagem' : 'Adicionar imagem'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                  {currentImage && (
+                    <button
+                      type="button"
+                      onClick={() => onSetExhibitionImage(exhibitionProject.id, '')}
+                      className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#fee2e2] dark:bg-[#3f1d1d] text-[#991b1b] dark:text-[#fecaca] hover:opacity-90 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      <span>Remover imagem</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {currentImage && onLikeExhibition && (
                 <button
                   type="button"
                   disabled={alreadyLiked}
@@ -324,19 +405,8 @@ export function InfoModal({
 
               <button
                 type="button"
-                onClick={() =>
-                  speakPtBr(`${exhibitionProject.title}. ${exhibitionProject.summary}`)
-                }
-                className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#e6eedb] dark:bg-[#24361f] hover:opacity-90 cursor-pointer"
-              >
-                <Volume2 className="w-4 h-4" />
-                <span>Ouvir</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={onClose}
-                className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] cursor-pointer"
+                className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
               >
                 Fechar
               </button>
@@ -376,24 +446,13 @@ export function InfoModal({
         </div>
       )}
 
-      {/* Tire Details & Inline Adoption */}
+      {/* Flower / Tire Adoption (No voice button or verbose details) */}
       {modal.type === 'tire' && (() => {
         const P = PLANTS[modal.index];
-        const soilVol = Math.round(Math.PI * 0.5 * 0.5 * 0.44 * 1000);
-        const lines = [
-          `Planta: ${P.n} · colheita em cerca de ${P.dias} dias.`,
-          `Rega: ${P.agua}.`,
-          `Curiosidade: ${P.cur}`,
-          `Terra: um pneu assim leva cerca de ${soilVol} litros de terra (2 pneus empilhados ≈ ${soilVol * 2} L).`,
-        ];
 
         return (
           <div className="mt-3 space-y-3 text-sm leading-relaxed">
-            <div className="space-y-1.5">
-              {lines.map((line) => (
-                <p key={line}>{line}</p>
-              ))}
-            </div>
+            <p className="font-semibold">Flor / Planta: {P.n}</p>
 
             {editingAdoption ? (
               <form
@@ -430,15 +489,7 @@ export function InfoModal({
                 </button>
               </form>
             ) : (
-              <div className="flex flex-wrap gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => speakPtBr(lines.join(' '))}
-                  className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#e6eedb] dark:bg-[#24361f] hover:opacity-90 cursor-pointer"
-                >
-                  <Volume2 className="w-4 h-4" aria-hidden="true" />
-                  <span>Ler em voz alta</span>
-                </button>
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setEditingAdoption(true)}

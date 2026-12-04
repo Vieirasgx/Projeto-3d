@@ -33,3 +33,172 @@ canvas {
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes goalPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-6deg);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.14) rotate(2deg);
+  }
+  70% {
+    transform: scale(0.96) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes goalLetterFly {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.3) rotate(0deg);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(calc(var(--tx) * 0.35), calc(var(--ty) * 0.35)) scale(1.15) rotate(var(--rot));
+  }
+  80% {
+    opacity: 1;
+    transform: translate(var(--tx), var(--ty)) scale(1) rotate(calc(var(--rot) * 1.4));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--tx) * 1.15), calc(var(--ty) - 36px)) scale(0.7) rotate(calc(var(--rot) * 1.8));
+  }
+}
+
+.animate-goal-pop {
+  animation: goalPop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-goal-letter {
+  animation: goalLetterFly 2.4s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes goalGentlePop {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.75);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes goalContraShake {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) rotate(-8deg);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.08) rotate(5deg);
+  }
+  45% {
+    transform: scale(1.02) rotate(-4deg);
+  }
+  65% {
+    transform: scale(1) rotate(3deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-1.5deg);
+  }
+}
+
+@keyframes goalLetterDrop {
+  0% {
+    opacity: 0;
+    transform: translate(0, -18px) scale(0.6) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(calc(var(--tx) * 0.5), calc(var(--ty) * 0.3)) scale(1.05) rotate(var(--rot));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx), calc(var(--ty) + 64px)) scale(0.75) rotate(calc(var(--rot) * 1.6));
+  }
+}
+
+.animate-goal-gentle {
+  animation: goalGentlePop 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-goal-contra {
+  animation: goalContraShake 0.6s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-goal-drop {
+  animation: goalLetterDrop 2.1s ease-in both;
+}
+
+@keyframes savePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.42) skewX(-8deg);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.12) skewX(2deg);
+  }
+  70% {
+    transform: scale(0.97) skewX(0deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) skewX(0deg);
+  }
+}
+
+@keyframes saveRingExpand {
+  0% {
+    opacity: 0.85;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(2.4);
+  }
+}
+
+@keyframes saveLetterFly {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.35) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(calc(var(--tx) * 0.42), calc(var(--ty) * 0.42)) scale(1.18) rotate(var(--rot));
+  }
+  80% {
+    opacity: 1;
+    transform: translate(var(--tx), var(--ty)) scale(1) rotate(calc(var(--rot) * 1.25));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(var(--tx) * 1.15), calc(var(--ty) - 24px)) scale(0.72) rotate(calc(var(--rot) * 1.5));
+  }
+}
+
+.animate-save-pop {
+  animation: savePop 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-save-ring {
+  animation: saveRingExpand 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-save-letter {
+  animation: saveLetterFly 2.15s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+

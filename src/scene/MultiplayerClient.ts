@@ -7,8 +7,10 @@ import {
   FootballPosition,
   FootballScores,
   FootballTeam,
+  GoalCelebrationType,
   MultiplayerPlayer,
   RoleMode,
+  SaveCelebrationType,
   SkyPreset,
   SprayStroke,
 } from './data';
@@ -23,6 +25,7 @@ export interface MultiplayerSnapshot {
   compostLevel: number;
   footballScores: FootballScores;
   exhibitionLikes: Record<string, number>;
+  exhibitionImages: Record<string, string>;
   adoptions: Record<string, string>;
   adminWorld: AdminWorldState;
   chat: ChatMessage[];
@@ -56,10 +59,19 @@ export interface MultiplayerHandlers {
   onBallScored: (data: {
     ballIndex: number;
     scoringTeam: FootballTeam;
+    goalType: GoalCelebrationType;
     footballScores: FootballScores;
     byId: string;
     byName: string;
     goals: number;
+    score: number;
+  }) => void;
+  onBallSaved?: (data: {
+    ballIndex: number;
+    team: FootballTeam;
+    saveType: SaveCelebrationType;
+    byId: string;
+    byName: string;
     score: number;
   }) => void;
   onBallsReset: () => void;
@@ -74,6 +86,12 @@ export interface MultiplayerHandlers {
   onAdminGranted: () => void;
   onAdminTeleport: (x: number, z: number) => void;
   onSchoolBellRung?: (data: { byId: string; byName: string }) => void;
+  onAdminFireworks?: (x: number, z: number) => void;
+  onAdminMassPose?: (pose: AvatarPose) => void;
+  onAdminGrantSpray?: () => void;
+  onAdminResetSeeds?: () => void;
+  onFootballScoresSync?: (scores: FootballScores) => void;
+  onExhibitionImagesSync?: (images: Record<string, string>) => void;
 }
 
 const DEFAULT_ADMIN_WORLD: AdminWorldState = {
@@ -111,6 +129,7 @@ export class MultiplayerClient {
     'proj-irrigacao': 0,
     'proj-sombrite': 0,
   };
+  private exhibitionImages: Record<string, string> = {};
   private adoptions: Record<string, string> = {};
   private adminWorld: AdminWorldState = { ...DEFAULT_ADMIN_WORLD };
   private chat: ChatMessage[] = [];
@@ -214,6 +233,10 @@ export class MultiplayerClient {
         if (msg.exhibitionLikes) {
           this.exhibitionLikes = msg.exhibitionLikes as Record<string, number>;
         }
+        if (msg.exhibitionImages && typeof msg.exhibitionImages === 'object') {
+          this.exhibitionImages = msg.exhibitionImages as Record<string, string>;
+          this.handlers.onExhibitionImagesSync?.(this.exhibitionImages);
+        }
         this.emitSnapshot();
         break;
       }
@@ -248,6 +271,7 @@ export class MultiplayerClient {
         const updated: MultiplayerPlayer = {
           ...existing,
           active: Boolean(msg.active),
+          invisible: Boolean(msg.invisible),
           x: Number(msg.x ?? existing.x),
           y: Number(msg.y ?? existing.y),
           z: Number(msg.z ?? existing.z),
@@ -359,6 +383,11 @@ export class MultiplayerClient {
       case 'ball:scored': {
         const byId = String(msg.byId || '');
         const scoringTeam: FootballTeam = msg.scoringTeam === 'amarelo' ? 'amarelo' : 'verde';
+        const rawType = String(msg.goalType || 'normal');
+        const goalType: GoalCelebrationType =
+          rawType === 'supremo' || rawType === 'contra' || rawType === 'equipe'
+            ? rawType
+            : 'normal';
         if (msg.footballScores) {
           this.footballScores = msg.footballScores as FootballScores;
         }
@@ -373,10 +402,34 @@ export class MultiplayerClient {
         this.handlers.onBallScored({
           ballIndex: Number(msg.ballIndex),
           scoringTeam,
+          goalType,
           footballScores: this.footballScores,
           byId,
           byName: String(msg.byName || 'Aluno'),
           goals: Number(msg.goals || 0),
+          score: Number(msg.score || 0),
+        });
+        this.emitSnapshot();
+        break;
+      }
+
+      case 'ball:saved': {
+        const byId = String(msg.byId || '');
+        const team: FootballTeam = msg.team === 'amarelo' ? 'amarelo' : 'verde';
+        const saveType: SaveCelebrationType = msg.saveType === 'milagre' ? 'milagre' : 'defesaca';
+        const p = this.players.get(byId);
+        if (p) {
+          this.players.set(byId, {
+            ...p,
+            score: Number(msg.score ?? p.score),
+          });
+        }
+        this.handlers.onBallSaved?.({
+          ballIndex: Number(msg.ballIndex),
+          team,
+          saveType,
+          byId,
+          byName: String(msg.byName || 'Goleiro'),
           score: Number(msg.score || 0),
         });
         this.emitSnapshot();
@@ -448,6 +501,36 @@ export class MultiplayerClient {
         break;
       }
 
+      case 'admin:fireworks': {
+        this.handlers.onAdminFireworks?.(Number(msg.x ?? -15), Number(msg.z ?? 15));
+        break;
+      }
+
+      case 'admin:mass_pose': {
+        const pose = (msg.pose as AvatarPose) || 'cheer';
+        this.handlers.onAdminMassPose?.(pose);
+        break;
+      }
+
+      case 'admin:grant_spray': {
+        this.handlers.onAdminGrantSpray?.();
+        break;
+      }
+
+      case 'admin:reset_seeds': {
+        this.handlers.onAdminResetSeeds?.();
+        break;
+      }
+
+      case 'football:scores_sync': {
+        if (msg.footballScores) {
+          this.footballScores = msg.footballScores as FootballScores;
+          this.handlers.onFootballScoresSync?.(this.footballScores);
+          this.emitSnapshot();
+        }
+        break;
+      }
+
       case 'exhibition:liked': {
         if (msg.exhibitionLikes) {
           this.exhibitionLikes = msg.exhibitionLikes as Record<string, number>;
@@ -461,6 +544,24 @@ export class MultiplayerClient {
         break;
       }
 
+      case 'exhibition:image_updated': {
+        if (msg.exhibitionImages && typeof msg.exhibitionImages === 'object') {
+          this.exhibitionImages = msg.exhibitionImages as Record<string, string>;
+        } else {
+          const projectId = String(msg.projectId || '');
+          const dataUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl : '';
+          if (projectId) {
+            const next = { ...this.exhibitionImages };
+            if (dataUrl) next[projectId] = dataUrl;
+            else delete next[projectId];
+            this.exhibitionImages = next;
+          }
+        }
+        this.handlers.onExhibitionImagesSync?.(this.exhibitionImages);
+        this.emitSnapshot();
+        break;
+      }
+
       case 'room:hydrated': {
         if (msg.adoptions) {
           this.adoptions = msg.adoptions as Record<string, string>;
@@ -468,6 +569,10 @@ export class MultiplayerClient {
         }
         if (msg.exhibitionLikes) {
           this.exhibitionLikes = msg.exhibitionLikes as Record<string, number>;
+        }
+        if (msg.exhibitionImages && typeof msg.exhibitionImages === 'object') {
+          this.exhibitionImages = msg.exhibitionImages as Record<string, string>;
+          this.handlers.onExhibitionImagesSync?.(this.exhibitionImages);
         }
         if (Array.isArray(msg.sprayStrokes)) {
           this.handlers.onSpraySync(msg.sprayStrokes as SprayStroke[]);
@@ -504,6 +609,7 @@ export class MultiplayerClient {
       compostLevel: this.compostLevel,
       footballScores: this.footballScores,
       exhibitionLikes: this.exhibitionLikes,
+      exhibitionImages: this.exhibitionImages,
       adoptions: this.adoptions,
       adminWorld: this.adminWorld,
       chat: this.chat,
@@ -538,6 +644,7 @@ export class MultiplayerClient {
     score: number;
     goals: number;
     stampsCount: number;
+    invisible?: boolean;
   }) {
     this.send({ type: 'move', ...data });
   }
@@ -562,8 +669,20 @@ export class MultiplayerClient {
     this.send({ type: 'ball:kick', ballIndex, x, z, vx, vz });
   }
 
-  public sendBallGoal(ballIndex: number, scoringTeam: FootballTeam) {
-    this.send({ type: 'ball:goal', ballIndex, scoringTeam });
+  public sendBallGoal(
+    ballIndex: number,
+    scoringTeam: FootballTeam,
+    goalType: GoalCelebrationType = 'normal'
+  ) {
+    this.send({ type: 'ball:goal', ballIndex, scoringTeam, goalType });
+  }
+
+  public sendBallSave(
+    ballIndex: number,
+    team: FootballTeam,
+    saveType: SaveCelebrationType = 'defesaca'
+  ) {
+    this.send({ type: 'ball:save', ballIndex, team, saveType });
   }
 
   public sendFootballPosition(team: FootballTeam, position: FootballPosition) {
@@ -604,6 +723,10 @@ export class MultiplayerClient {
 
   public sendExhibitionLike(projectId: string) {
     this.send({ type: 'exhibition:like', projectId });
+  }
+
+  public sendExhibitionImage(projectId: string, dataUrl: string) {
+    this.send({ type: 'exhibition:set_image', projectId, dataUrl });
   }
 
   public sendCompostChallenge() {

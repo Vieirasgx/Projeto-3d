@@ -22,6 +22,14 @@ import { AdminGodModal } from './components/AdminGodModal';
 import { ControlDock } from './components/ControlDock';
 import { ExploreControls } from './components/ExploreControls';
 import { FootballModal } from './components/FootballModal';
+import {
+  GoalCelebrationData,
+  GoalCelebrationOverlay,
+} from './components/GoalCelebrationOverlay';
+import {
+  SaveCelebrationData,
+  SaveCelebrationOverlay,
+} from './components/SaveCelebrationOverlay';
 import { InfoModal, ModalState } from './components/InfoModal';
 import { LiveChatOverlay } from './components/LiveChatOverlay';
 import { PresentationCard } from './components/PresentationCard';
@@ -83,6 +91,8 @@ const INITIAL_HUD: EngineHudState = {
   adminFly: false,
   adminNoclip: false,
   adminSpeed: 1,
+  adminSuperJump: false,
+  adminInvisible: false,
   frozen: false,
   skyPreset: 'dia',
   ballGravity: 'normal',
@@ -132,6 +142,8 @@ export default function App() {
   const mpRef = useRef<MultiplayerClient | null>(null);
   const tourPointsRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
+  const goalCelebrationTimerRef = useRef<number | null>(null);
+  const saveCelebrationTimerRef = useRef<number | null>(null);
   const areaTimerRef = useRef<number | null>(null);
   const curtainTimerRef = useRef<number | null>(null);
   const lastBannerSpaceRef = useRef<string | null>(null);
@@ -186,6 +198,7 @@ export default function App() {
     compostLevel: 35,
     footballScores: { quadra: [0, 0], mini: [0, 0] },
     exhibitionLikes: {},
+    exhibitionImages: {},
     adoptions: {},
     adminWorld: {
       skyPreset: 'dia',
@@ -221,6 +234,8 @@ export default function App() {
 
   const [modal, setModal] = useState<ModalState>(null);
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
+  const [goalCelebration, setGoalCelebration] = useState<GoalCelebrationData | null>(null);
+  const [saveCelebration, setSaveCelebration] = useState<SaveCelebrationData | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [isMobileTouch, setIsMobileTouch] = useState<boolean>(detectTouchControls);
@@ -404,8 +419,8 @@ export default function App() {
       onRequestBallKick: (ballIndex, x, z, vx, vz) => {
         mpRef.current?.sendBallKick(ballIndex, x, z, vx, vz);
       },
-      onRequestBallGoal: (ballIndex, scoringTeam) => {
-        mpRef.current?.sendBallGoal(ballIndex, scoringTeam);
+      onRequestBallGoal: (ballIndex, scoringTeam, goalType) => {
+        mpRef.current?.sendBallGoal(ballIndex, scoringTeam, goalType);
       },
       onRequestFootballPosition: (team, position) => {
         mpRef.current?.sendFootballPosition(team, position);
@@ -419,12 +434,49 @@ export default function App() {
       onRequestRingBell: () => {
         mpRef.current?.sendRingBell();
       },
+      onGoalCelebration: (data) => {
+        setGoalCelebration({
+          id: Date.now(),
+          team: data.team,
+          courtKey: data.courtKey,
+          scorerName: data.scorerName,
+          type: data.type,
+        });
+        if (goalCelebrationTimerRef.current) {
+          clearTimeout(goalCelebrationTimerRef.current);
+        }
+        const duration = data.type === 'supremo' ? 3000 : data.type === 'equipe' ? 2300 : 2500;
+        goalCelebrationTimerRef.current = window.setTimeout(() => {
+          setGoalCelebration(null);
+        }, duration);
+      },
+      onRequestBallSave: (ballIndex, team, saveType) => {
+        mpRef.current?.sendBallSave(ballIndex, team, saveType);
+      },
+      onSaveCelebration: (data) => {
+        setSaveCelebration({
+          id: Date.now(),
+          team: data.team,
+          courtKey: data.courtKey,
+          keeperName: data.keeperName,
+          type: data.type,
+        });
+        if (saveCelebrationTimerRef.current) {
+          clearTimeout(saveCelebrationTimerRef.current);
+        }
+        const duration = data.type === 'milagre' ? 2400 : 1850;
+        saveCelebrationTimerRef.current = window.setTimeout(() => {
+          setSaveCelebration(null);
+        }, duration);
+      },
     });
 
     engineRef.current = engine;
 
     return () => {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (goalCelebrationTimerRef.current) clearTimeout(goalCelebrationTimerRef.current);
+      if (saveCelebrationTimerRef.current) clearTimeout(saveCelebrationTimerRef.current);
       if (areaTimerRef.current) clearTimeout(areaTimerRef.current);
       if (curtainTimerRef.current) clearTimeout(curtainTimerRef.current);
       engine.dispose();
@@ -490,6 +542,28 @@ export default function App() {
         },
         onBallScored: (data) => {
           engineRef.current?.syncFootballScores(data.footballScores);
+          const selfId = mpRef.current?.getSelfId();
+          if (data.byId && data.byId !== selfId) {
+            const courtKey = data.ballIndex === 0 ? 'quadra' : 'mini';
+            engineRef.current?.triggerRemoteGoalCelebration(
+              data.scoringTeam,
+              courtKey,
+              data.byName,
+              data.goalType
+            );
+          }
+        },
+        onBallSaved: (data) => {
+          const selfId = mpRef.current?.getSelfId();
+          if (data.byId && data.byId !== selfId) {
+            const courtKey = data.ballIndex === 0 ? 'quadra' : 'mini';
+            engineRef.current?.triggerRemoteSaveCelebration(
+              data.team,
+              courtKey,
+              data.byName,
+              data.saveType
+            );
+          }
         },
         onBallsReset: () => {
           engineRef.current?.resetBalls();
@@ -509,8 +583,23 @@ export default function App() {
         },
         onAdminGranted: () => {
           engineRef.current?.setAdminGranted(true);
+          try {
+            const cached = JSON.parse(
+              localStorage.getItem(`horta_exhibition_images_${roomId}`) || '{}'
+            ) as Record<string, string>;
+            if (cached && typeof cached === 'object') {
+              Object.entries(cached).forEach(([pid, url]) => {
+                if (typeof url === 'string' && url && !mpSnapshotRef.current.exhibitionImages[pid]) {
+                  engineRef.current?.setExhibitionImage(pid, url);
+                  mpRef.current?.sendExhibitionImage(pid, url);
+                }
+              });
+            }
+          } catch {
+            // Ignore
+          }
           setAdminModalOpen(true);
-          showToast('Painel Administrador ativado.');
+          showToast('Painel DM · God Mode ativado.');
         },
         onAdminTeleport: (x, z) => {
           engineRef.current?.teleportTo(x, z);
@@ -518,6 +607,24 @@ export default function App() {
         },
         onSchoolBellRung: () => {
           engineRef.current?.triggerRemoteSchoolBell();
+        },
+        onAdminFireworks: (x, z) => {
+          engineRef.current?.launchFireworks(x, z, true);
+        },
+        onAdminMassPose: (pose) => {
+          engineRef.current?.showLocalPose(pose, '', false);
+        },
+        onAdminGrantSpray: () => {
+          engineRef.current?.grantLocalSpray(true);
+        },
+        onAdminResetSeeds: () => {
+          engineRef.current?.resetGoldenSeeds(true);
+        },
+        onFootballScoresSync: (scores) => {
+          engineRef.current?.syncFootballScores(scores);
+        },
+        onExhibitionImagesSync: (images) => {
+          engineRef.current?.syncExhibitionImages(images);
         },
       }
     );
@@ -988,6 +1095,25 @@ export default function App() {
     showToast('Estrela enviada ao projeto! +5 pts');
   };
 
+  const handleSetExhibitionImage = (projectId: string, dataUrl: string) => {
+    if (!hudRef.current.isAdmin) return;
+    engineRef.current?.setExhibitionImage(projectId, dataUrl || null);
+    mpRef.current?.sendExhibitionImage(projectId, dataUrl);
+    try {
+      const storageKey = `horta_exhibition_images_${roomId}`;
+      const existing = JSON.parse(localStorage.getItem(storageKey) || '{}') as Record<
+        string,
+        string
+      >;
+      if (dataUrl) existing[projectId] = dataUrl;
+      else delete existing[projectId];
+      localStorage.setItem(storageKey, JSON.stringify(existing));
+    } catch {
+      // Ignore
+    }
+    showToast(dataUrl ? 'Imagem adicionada ao quadro!' : 'Imagem removida do quadro.');
+  };
+
   const handleCompostChallengeComplete = (correctCount: number) => {
     const bonus = Math.max(4, correctCount * 4);
     engineRef.current?.addScore(bonus);
@@ -1122,6 +1248,22 @@ export default function App() {
       });
       showToast(action === 'summon_all' ? 'Turma chamada até você.' : 'Visitante teleportado.');
       return;
+    }
+    if (action === 'fireworks') {
+      const pos = engineRef.current?.getCurrentPosition();
+      engineRef.current?.launchFireworks(pos?.x, pos?.z);
+      mpRef.current?.sendAdminAction('fireworks', {
+        x: pos?.x ?? 14.2,
+        z: pos?.z ?? 57.5,
+      });
+      return;
+    }
+    if (action === 'grant_spray_all') {
+      engineRef.current?.grantLocalSpray(false);
+    } else if (action === 'reset_seeds') {
+      engineRef.current?.resetGoldenSeeds(false);
+    } else if (action === 'ring_bell') {
+      engineRef.current?.triggerRemoteSchoolBell();
     }
     mpRef.current?.sendAdminAction(action, payload);
   };
@@ -1399,6 +1541,7 @@ export default function App() {
         nearbyBallDist={hud.nearbyBallDist}
         isSitting={hud.isSitting}
         footballTeam={hud.footballTeam}
+        footballPosition={hud.footballPosition}
         footballScores={hud.footballScores}
         photoMode={hud.photoMode}
         isReacting={hud.isReacting}
@@ -1407,6 +1550,7 @@ export default function App() {
         onJoystickMove={(x, y) => engineRef.current?.setJoystick(x, y)}
         onJump={() => engineRef.current?.jump()}
         onKickBall={() => engineRef.current?.kickNearestBall()}
+        onGoalkeeperDive={(dir) => engineRef.current?.goalkeeperDive(dir)}
         onStandUp={() => engineRef.current?.standUp()}
         onVerticalMove={(dir) => engineRef.current?.setVerticalMove(dir)}
         onTriggerContextAction={() => engineRef.current?.triggerContextAction()}
@@ -1429,6 +1573,7 @@ export default function App() {
         onTogglePhotoMode={handleTogglePhotoMode}
         onCapturePhoto={handleCapturePhoto}
         onFlipPhotoAngle={() => engineRef.current?.flipPhotoAngle()}
+        onTapWorld={(x, y) => engineRef.current?.tapAtScreenPoint(x, y)}
       />
 
       {/* Unified Menu Drawer */}
@@ -1535,7 +1680,7 @@ export default function App() {
         onClose={() => setFootballModalOpen(false)}
       />
 
-      {/* Secret God-Mode Admin Panel */}
+      {/* Secret God-Mode DM Admin Panel */}
       <AdminGodModal
         open={adminModalOpen}
         onClose={() => setAdminModalOpen(false)}
@@ -1545,8 +1690,12 @@ export default function App() {
         selfId={mpSnapshot.selfId}
         onToggleFly={() => engineRef.current?.setAdminFly(!hud.adminFly)}
         onToggleNoclip={() => engineRef.current?.setAdminNoclip(!hud.adminNoclip)}
+        onToggleSuperJump={() => engineRef.current?.setAdminSuperJump(!hud.adminSuperJump)}
+        onToggleInvisible={() => engineRef.current?.setAdminInvisible(!hud.adminInvisible)}
         onSetSpeed={(sp) => engineRef.current?.setAdminSpeed(sp)}
+        onSummonBall={(idx) => engineRef.current?.summonBall(idx)}
         onAction={handleAdminAction}
+        onRunTest={(testId) => engineRef.current?.runAdminTest(testId)}
         onTeleportTo={(x, z) => engineRef.current?.teleportTo(x, z)}
       />
 
@@ -1634,17 +1783,25 @@ export default function App() {
       {/* Interactive Info / Chalkboard / Exhibition / Composter / Certificate / Tour Modal */}
       <InfoModal
         modal={modal}
+        isAdmin={hud.isAdmin}
         exhibitionLikes={mpSnapshot.exhibitionLikes}
+        exhibitionImages={mpSnapshot.exhibitionImages}
         likedProjects={likedProjects}
         onClose={() => setModal(null)}
         onAdoptTire={handleAdoptTire}
         onWriteChalkboard={handleWriteChalkboard}
         onLikeExhibition={handleLikeExhibition}
+        onSetExhibitionImage={handleSetExhibitionImage}
         onCompostChallengeComplete={handleCompostChallengeComplete}
         onQuickCompostAdd={() => engineRef.current?.useCompost()}
         onAnswerTour={handleAnswerTour}
         onNextTourStop={handleNextTourStop}
       />
+
+      {/* Fullscreen GOL! Celebration with Flying Letters */}
+      <GoalCelebrationOverlay celebration={goalCelebration} />
+      {/* Fullscreen Epic Goalkeeper Save Celebration */}
+      <SaveCelebrationOverlay celebration={saveCelebration} />
     </div>
   );
 }

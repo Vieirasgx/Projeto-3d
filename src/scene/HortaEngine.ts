@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  AdminTestId,
   AdminWorldState,
   AppPhase,
   AvatarGender,
@@ -12,6 +12,7 @@ import {
   FootballScores,
   FootballTeam,
   GOLDEN_SEEDS,
+  GoalCelebrationType,
   MISSIONS_LIST,
   MissionId,
   MultiplayerPlayer,
@@ -20,6 +21,7 @@ import {
   QualityMode,
   SHOWCASE_SPACES,
   SPRAY_COLORS,
+  SaveCelebrationType,
   SkyPreset,
   SoundTrackId,
   SprayStroke,
@@ -33,7 +35,6 @@ import {
   SprayCanData,
   WorldRefs,
   buildWorld,
-  createBadgeSprite,
   createNameLabelSprite,
   createTextSprite,
 } from './worldBuilder';
@@ -71,6 +72,8 @@ export interface EngineHudState {
   adminFly: boolean;
   adminNoclip: boolean;
   adminSpeed: number;
+  adminSuperJump: boolean;
+  adminInvisible: boolean;
   frozen: boolean;
   skyPreset: SkyPreset;
   ballGravity: 'normal' | 'lua' | 'turbo';
@@ -103,16 +106,30 @@ export interface EngineCallbacks {
     score: number;
     goals: number;
     stampsCount: number;
+    invisible?: boolean;
   }) => void;
   onRequestDoorToggle?: (group: DoorGroup | 'all', open: boolean) => void;
   onRequestWaterGarden?: () => void;
   onRequestCompostAdd?: () => void;
   onRequestBallKick?: (ballIndex: number, x: number, z: number, vx: number, vz: number) => void;
-  onRequestBallGoal?: (ballIndex: number, scoringTeam: FootballTeam) => void;
+  onRequestBallGoal?: (ballIndex: number, scoringTeam: FootballTeam, type: GoalCelebrationType) => void;
+  onRequestBallSave?: (ballIndex: number, team: FootballTeam, type: SaveCelebrationType) => void;
   onRequestFootballPosition?: (team: FootballTeam, position: FootballPosition) => void;
   onRequestSprayPaint?: (stroke: Omit<SprayStroke, 'id'>) => void;
   onRequestSprayErase?: (x: number, y: number, z: number, radius: number) => void;
   onRequestRingBell?: () => void;
+  onGoalCelebration?: (data: {
+    team: FootballTeam;
+    courtKey: 'quadra' | 'mini';
+    scorerName: string;
+    type: GoalCelebrationType;
+  }) => void;
+  onSaveCelebration?: (data: {
+    team: FootballTeam;
+    courtKey: 'quadra' | 'mini';
+    keeperName: string;
+    type: SaveCelebrationType;
+  }) => void;
 }
 
 interface DropParticle {
@@ -121,6 +138,40 @@ interface DropParticle {
   vy: number;
   vz: number;
   t: number;
+}
+
+interface SparkParticle {
+  m: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+}
+
+interface SaveRingEffect {
+  m: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+}
+
+interface GoalShotSequence {
+  ballIdx: number;
+  scoringTeam: FootballTeam;
+  courtKey: 'quadra' | 'mini';
+  goalX: number;
+  goalZ: number;
+  dirX: number;
+  dirZ: number;
+  shotYaw: number;
+  avatarX: number;
+  avatarZ: number;
+  stage: 'windup' | 'contact' | 'flight' | 'celebrate';
+  stageTime: number;
+  sparkAudioPlayed: boolean;
+  startCamPos: THREE.Vector3;
+  startLookTarget: THREE.Vector3;
 }
 
 interface CameraTween {
@@ -178,11 +229,11 @@ const SKY_PRESET_COLORS: Record<
 > = {
   dia: {
     bg: 0x9ccbf0,
-    dirColor: 0xfff7e8,
-    dirIntensity: 0.94,
+    dirColor: 0xfff8ec,
+    dirIntensity: 1.04,
     hemiSky: 0xf6fbff,
-    hemiGround: 0x7b6346,
-    hemiIntensity: 0.84,
+    hemiGround: 0x866e50,
+    hemiIntensity: 0.94,
     sunPos: [-34, 54, 56],
   },
   'por-do-sol': {
@@ -305,7 +356,6 @@ export class HortaEngine {
   private renderer: THREE.WebGLRenderer;
   private camera: THREE.PerspectiveCamera;
   private world: WorldRefs;
-  private envRT: THREE.WebGLRenderTarget | null = null;
   private sound = new SoundEngine();
 
   // Camera / Nav state (spawn inside main gate with triangular roof)
@@ -346,6 +396,8 @@ export class HortaEngine {
   private adminFly = false;
   private adminNoclip = false;
   private adminSpeed = 1;
+  private adminSuperJump = false;
+  private adminInvisible = false;
   private frozenByAdmin = false;
   private skyPreset: SkyPreset = 'dia';
   private ballGravity: 'normal' | 'lua' | 'turbo' = 'normal';
@@ -355,6 +407,11 @@ export class HortaEngine {
   private footballPosition: FootballPosition = 'atacante';
   private footballScores: FootballScores = { quadra: [0, 0], mini: [0, 0] };
   private activeCourt: 0 | 1 | null = null;
+  private gkDiveTimer = 0;
+  private gkDiveVx = 0;
+  private gkDiveVz = 0;
+  private gkLastSaveAt = 0;
+  private gkCooldownUntil = 0;
 
   // Pointer tracking
   private pointers = new Map<number, [number, number]>();
@@ -388,6 +445,19 @@ export class HortaEngine {
   private drops: DropParticle[] = [];
   private dropGeo = new THREE.SphereGeometry(0.05, 6, 5);
   private dropMat = new THREE.MeshBasicMaterial({ color: 0x6ab7ff });
+  private sparks: SparkParticle[] = [];
+  private sparkGeo = new THREE.BoxGeometry(0.052, 0.052, 0.22);
+  private saveRings: SaveRingEffect[] = [];
+  private saveRingGeo = new THREE.RingGeometry(0.28, 0.44, 24);
+  private sparkMats = [
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    new THREE.MeshBasicMaterial({ color: 0xfde047 }),
+    new THREE.MeshBasicMaterial({ color: 0xfb923c }),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+    new THREE.MeshBasicMaterial({ color: 0x4ade80 }),
+    new THREE.MeshBasicMaterial({ color: 0xf472b6 }),
+  ];
+  private goalShot: GoalShotSequence | null = null;
   private lastWaterTime = 0;
   private lastCompostTime = 0;
   private lastBellTime = 0;
@@ -476,7 +546,7 @@ export class HortaEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.15;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -673,245 +743,193 @@ export class HortaEngine {
   }
 
   private setupProximityActions() {
-    const addAction = (
-      a: Omit<ProximityAction, 'sp'>,
-      badgeText?: string,
-      badgeBg = '#1f3b26'
-    ) => {
-      let sp: THREE.Sprite | undefined;
-      if (badgeText) {
-        sp = createBadgeSprite(badgeText, badgeBg);
-        sp.position.set(a.x, 2.75, a.z);
-        sp.visible = false;
-        this.world.scene.add(sp);
-      }
-      this.actions.push({ ...a, sp });
+    const addAction = (a: Omit<ProximityAction, 'sp'>) => {
+      this.actions.push({ ...a, sp: undefined });
     };
 
-    addAction(
-      {
-        x: 19,
-        z: 57.5,
-        r: 3.4,
-        kind: 'door',
-        label: () => (this.isDoorGroupOpen('rua') ? 'Fechar o portão' : 'Abrir o portão'),
-        run: () => this.toggleDoorGroup('rua'),
-      },
-      'PORTÃO'
-    );
-    addAction(
-      {
-        x: -37,
-        z: -16,
-        r: 3.4,
-        kind: 'door',
-        label: () =>
-          this.isDoorGroupOpen('azul') ? 'Fechar o portão azul' : 'Abrir o portão azul',
-        run: () => this.toggleDoorGroup('azul'),
-      },
-      'PORTÃO'
-    );
-    addAction(
-      {
-        x: -20.7,
-        z: 10.2,
-        r: 3,
-        kind: 'door',
-        label: () => (this.isDoorGroupOpen('esc') ? 'Fechar as portas' : 'Abrir porta da escola'),
-        run: () => this.toggleDoorGroup('esc'),
-      },
-      'PORTA'
-    );
-    addAction(
-      {
-        x: -46.35,
-        z: 10.2,
-        r: 3.2,
-        kind: 'door',
-        label: () => (this.isDoorGroupOpen('esc') ? 'Fechar as portas' : 'Abrir porta da entrada'),
-        run: () => this.toggleDoorGroup('esc'),
-      },
-      'PORTA'
-    );
+    addAction({
+      x: 19,
+      z: 57.5,
+      r: 3.4,
+      kind: 'door',
+      label: () => (this.isDoorGroupOpen('rua') ? 'Fechar o portão' : 'Abrir o portão'),
+      run: () => this.toggleDoorGroup('rua'),
+    });
+    addAction({
+      x: -37,
+      z: -16,
+      r: 3.4,
+      kind: 'door',
+      label: () =>
+        this.isDoorGroupOpen('azul') ? 'Fechar o portão azul' : 'Abrir o portão azul',
+      run: () => this.toggleDoorGroup('azul'),
+    });
+    addAction({
+      x: -20.7,
+      z: 10.2,
+      r: 3,
+      kind: 'door',
+      label: () => (this.isDoorGroupOpen('esc') ? 'Fechar as portas' : 'Abrir porta da escola'),
+      run: () => this.toggleDoorGroup('esc'),
+    });
+    addAction({
+      x: -46.35,
+      z: 10.2,
+      r: 3.2,
+      kind: 'door',
+      label: () => (this.isDoorGroupOpen('esc') ? 'Fechar as portas' : 'Abrir porta da entrada'),
+      run: () => this.toggleDoorGroup('esc'),
+    });
+    addAction({
+      x: -48.3,
+      z: 8.7,
+      r: 2.3,
+      kind: 'door',
+      label: () =>
+        this.isDoorGroupOpen('esc')
+          ? 'Fechar porta da Coordenação'
+          : 'Abrir porta da Coordenação',
+      run: () => this.toggleDoorGroup('esc'),
+    });
 
-    // Portas trancadas das salas vazias
+    // Portas trancadas das salas vazias e do nicho oeste do corredor
     this.world.lockedDoors.forEach((ld) => {
-      addAction(
-        {
-          x: ld.x,
-          z: ld.z,
-          r: 2.3,
-          kind: 'locked',
-          label: () => 'Sala trancada',
-          run: () => {
-            this.sound.playLocked();
-            this.callbacks.onToast('Esta sala está trancada para acesso.');
-          },
+      addAction({
+        x: ld.x,
+        z: ld.z,
+        r: 2.3,
+        kind: 'locked',
+        label: () => 'Sala trancada',
+        run: () => {
+          this.sound.playLocked();
+          this.callbacks.onToast('Esta sala está trancada para acesso.');
         },
-        undefined
-      );
+      });
     });
 
     // Quadros interativos das Salas 1 e 2
     this.world.chalkboards.forEach((cb) => {
-      addAction(
-        {
-          x: cb.x,
-          z: cb.z,
-          r: 3.4,
-          kind: 'chalkboard',
-          label: () => `Escrever na lousa (${cb.roomName})`,
-          run: () => {
-            this.sound.playChime();
-            this.callbacks.onOpenChalkboard();
-          },
+      addAction({
+        x: cb.x,
+        z: cb.z,
+        r: 3.4,
+        kind: 'chalkboard',
+        label: () => `Escrever na lousa (${cb.roomName})`,
+        run: () => {
+          this.sound.playChime();
+          this.callbacks.onOpenChalkboard();
         },
-        'LOUSA',
-        '#1d3b29'
-      );
+      });
     });
 
     // Painéis de Exposição de Trabalhos dos Alunos
     this.world.exhibitionBoards.forEach((eb) => {
-      addAction(
-        {
-          x: eb.x,
-          z: eb.z,
-          r: 2.8,
-          kind: 'exhibition',
-          label: () => `Ver trabalho: ${eb.title.slice(0, 26)}`,
-          run: () => {
-            this.sound.playChime();
-            this.completeMission('escola');
-            this.callbacks.onOpenExhibition(eb.id);
-          },
+      addAction({
+        x: eb.x,
+        z: eb.z,
+        r: 2.8,
+        kind: 'exhibition',
+        label: () => `Ver quadro (${eb.room})`,
+        run: () => {
+          this.sound.playChime();
+          this.completeMission('escola');
+          this.callbacks.onOpenExhibition(eb.id);
         },
-        'EXPO',
-        '#2f5e24'
-      );
+      });
     });
 
-    addAction(
-      {
-        x: 6,
-        z: 7,
-        r: 4,
-        kind: 'water',
-        label: () => 'Torre de água',
-        run: () => {
-          this.sound.playChime();
-          this.callbacks.onOpenWaterTower();
-        },
+    addAction({
+      x: 6,
+      z: 7,
+      r: 4,
+      kind: 'water',
+      label: () => 'Torre de água',
+      run: () => {
+        this.sound.playChime();
+        this.callbacks.onOpenWaterTower();
       },
-      'ÁGUA',
-      '#1e4e79'
-    );
+    });
 
-    addAction(
-      {
-        x: this.world.compostPos.x,
-        z: this.world.compostPos.z,
-        r: 2.8,
-        kind: 'compost_quiz',
-        label: () => 'Composteira e Desafio',
-        run: () => {
-          this.sound.playChime();
-          if (this.callbacks.onOpenCompostChallenge) {
-            this.callbacks.onOpenCompostChallenge();
-          } else {
-            this.useCompost();
-          }
-        },
+    addAction({
+      x: this.world.compostPos.x,
+      z: this.world.compostPos.z,
+      r: 2.8,
+      kind: 'compost_quiz',
+      label: () => 'Composteira e Desafio',
+      run: () => {
+        this.sound.playChime();
+        if (this.callbacks.onOpenCompostChallenge) {
+          this.callbacks.onOpenCompostChallenge();
+        } else {
+          this.useCompost();
+        }
       },
-      'COMPOSTEIRA',
-      '#5b3a1e'
-    );
+    });
 
-    addAction(
-      {
-        x: 4.6,
-        z: -6.2,
-        r: 6,
-        kind: 'water',
-        label: () => 'Regar a horta',
-        run: () => this.waterGarden(),
-      },
-      undefined
-    );
-    addAction(
-      {
-        x: -45.7,
-        z: -38.5,
-        r: 4.5,
-        kind: 'water',
-        label: () => 'Regar horta do sombrite',
-        run: () => this.waterGarden(),
-      },
-      undefined
-    );
+    addAction({
+      x: 4.6,
+      z: -6.2,
+      r: 6,
+      kind: 'water',
+      label: () => 'Regar a horta',
+      run: () => this.waterGarden(),
+    });
+    addAction({
+      x: -45.7,
+      z: -38.5,
+      r: 4.5,
+      kind: 'water',
+      label: () => 'Regar horta do sombrite',
+      run: () => this.waterGarden(),
+    });
 
     this.world.tires.forEach((t, i) => {
-      addAction(
-        {
-          x: t.grp.position.x,
-          z: -11,
-          r: 2.4,
-          kind: 'tire',
-          label: () => `Ver o pneu ${i + 1}`,
-          run: () => {
-            this.sound.playChime();
-            this.completeMission('escola');
-            this.callbacks.onOpenTire(i);
-          },
+      addAction({
+        x: t.grp.position.x,
+        z: -11,
+        r: 2.4,
+        kind: 'tire',
+        label: () => `Ver o pneu ${i + 1}`,
+        run: () => {
+          this.sound.playChime();
+          this.completeMission('escola');
+          this.callbacks.onOpenTire(i);
         },
-        undefined
-      );
+      });
     });
 
     this.world.sprayCans.forEach((can) => {
-      addAction(
-        {
-          x: can.x,
-          z: can.z,
-          r: 2.5,
-          kind: 'spray',
-          label: () => `Pegar tinta em spray (${can.roomName})`,
-          run: () => this.pickupSprayCan(can),
-        },
-        'SPRAY',
-        '#3b82f6'
-      );
+      addAction({
+        x: can.x,
+        z: can.z,
+        r: 2.5,
+        kind: 'spray',
+        label: () => `Pegar tinta em spray (${can.roomName})`,
+        run: () => this.pickupSprayCan(can),
+      });
     });
 
-    addAction(
-      {
-        x: this.world.bellPos.x + 0.2,
-        z: this.world.bellPos.z + 0.5,
-        r: 2.8,
-        kind: 'bell',
-        label: () => 'Tocar sino da escola',
-        run: () => this.ringSchoolBell(),
-      },
-      'SINO',
-      '#b8860b'
-    );
+    addAction({
+      x: this.world.bellPos.x + 0.2,
+      z: this.world.bellPos.z + 0.5,
+      r: 2.8,
+      kind: 'bell',
+      label: () => 'Tocar sino da escola',
+      run: () => this.ringSchoolBell(),
+    });
 
     this.world.footballMarkers.forEach((fm) => {
-      addAction(
-        {
-          x: fm.x,
-          z: fm.z,
-          r: 2.6,
-          kind: 'football',
-          label: () => 'Escolher time e posição no futebol',
-          run: () => {
-            this.sound.playWhistle();
-            this.callbacks.onOpenFootballModal?.(fm.courtIndex);
-          },
+      addAction({
+        x: fm.x,
+        z: fm.z,
+        r: 2.6,
+        kind: 'football',
+        label: () => 'Escolher time e posição no futebol',
+        run: () => {
+          this.sound.playWhistle();
+          this.callbacks.onOpenFootballModal?.(fm.courtIndex);
         },
-        'FUTEBOL',
-        '#b45309'
-      );
+      });
     });
 
     this.ballActions = this.world.balls.map((b, idx) => ({
@@ -919,65 +937,47 @@ export class HortaEngine {
       z: b.z,
       r: 2.5,
       kind: 'ball' as const,
-      label: () =>
-        this.footballPosition === 'goleiro'
-          ? 'Defender / Repor bola'
-          : this.footballPosition === 'atacante'
-            ? 'Chutar forte ao gol'
-            : 'Chutar a bola',
+      label: () => {
+        if (this.footballPosition === 'goleiro') return 'Defender / Repor bola';
+        const dx = Math.sin(this.yaw);
+        const dz = Math.cos(this.yaw);
+        const sg = this.predictSureGoal(idx, b, dx, dz);
+        if (sg && sg.scoringTeam === this.footballTeam) return 'Chute Indefensável!';
+        return this.footballPosition === 'atacante' ? 'Chutar forte ao gol' : 'Chutar a bola';
+      },
       run: () => this.kickBallAction(idx, b),
     }));
 
     this.world.seatSpots.forEach((seat) => {
-      addAction(
-        {
-          x: seat.x,
-          z: seat.z,
-          r: 1.45,
-          kind: 'sit',
-          label: () => (this.isSitting ? 'Levantar' : 'Sentar na carteira'),
-          run: () => {
-            if (this.isSitting) {
-              this.standUp();
-            } else {
-              this.sitAtSeat(seat.x, seat.z, seat.yaw);
-            }
-          },
+      addAction({
+        x: seat.x,
+        z: seat.z,
+        r: 1.45,
+        kind: 'sit',
+        label: () => (this.isSitting ? 'Levantar' : 'Sentar na carteira'),
+        run: () => {
+          if (this.isSitting) {
+            this.standUp();
+          } else {
+            this.sitAtSeat(seat.x, seat.z, seat.yaw);
+          }
         },
-        undefined
-      );
+      });
     });
   }
 
   private applyQualitySettings() {
     const isLight = this.effectiveQuality === 'leve';
     this.renderer.setPixelRatio(
-      isLight || this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5)
+      isLight || this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = isLight ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
 
     this.world.rain.geometry.setDrawRange(0, isLight ? 450 : this.world.rainCount);
-
-    if (isLight) {
-      this.world.scene.environment = null;
-    } else {
-      if (!this.envRT) {
-        try {
-          const pmrem = new THREE.PMREMGenerator(this.renderer);
-          const roomEnv = new RoomEnvironment();
-          this.envRT = pmrem.fromScene(roomEnv, 0.04);
-          roomEnv.dispose();
-          pmrem.dispose();
-        } catch {
-          // Fallback
-        }
-      }
-      if (this.envRT) {
-        this.world.scene.environment = this.envRT.texture;
-      }
-    }
+    // Keep vibrant color saturation of light mode without RoomEnvironment grey washout
+    this.world.scene.environment = null;
   }
 
   public setQualityMode(mode: QualityMode) {
@@ -1106,7 +1106,8 @@ export class HortaEngine {
 
     const dr = this.world.doors.find((q) => q.grp === 'rua');
     const gateOpen = Boolean(dr && dr.t > 0.5 && Math.abs(this.eye.z - 57.5) < 1.2);
-    const minX = -48.0;
+    const inWestRoomsOrPatio = this.eye.z >= -15.5 && this.eye.z <= 17.5;
+    const minX = this.isAdmin && this.adminNoclip ? -68.0 : inWestRoomsOrPatio ? -63.8 : -48.0;
     const maxX = gateOpen || (this.isAdmin && this.adminNoclip) ? 20.1 : 18.6;
     const minZ = -49.2;
     const maxZ = 61.2;
@@ -1134,6 +1135,51 @@ export class HortaEngine {
         this.callbacks.onToast('Área em construção! Pague 50 dólares para ver');
       }
     }
+  }
+
+  private isLineBlockedByWall(x0: number, z0: number, x1: number, z1: number): boolean {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    if (dx * dx + dz * dz < 0.25) return false;
+    const cols = this.world.colliders;
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (c.y1 < 1.8 || c.y0 > 2.05 || (c.d && c.d.t > 0.45)) continue;
+      let t0 = 0.02;
+      let t1 = 0.98;
+      if (Math.abs(dx) < 1e-6) {
+        if (x0 < c.x0 || x0 > c.x1) continue;
+      } else {
+        const inv = 1 / dx;
+        let tn = (c.x0 - x0) * inv;
+        let tf = (c.x1 - x0) * inv;
+        if (tn > tf) {
+          const tmp = tn;
+          tn = tf;
+          tf = tmp;
+        }
+        t0 = Math.max(t0, tn);
+        t1 = Math.min(t1, tf);
+        if (t0 > t1) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (z0 < c.z0 || z0 > c.z1) continue;
+      } else {
+        const inv = 1 / dz;
+        let tn = (c.z0 - z0) * inv;
+        let tf = (c.z1 - z0) * inv;
+        if (tn > tf) {
+          const tmp = tn;
+          tn = tf;
+          tf = tmp;
+        }
+        t0 = Math.max(t0, tn);
+        t1 = Math.min(t1, tf);
+        if (t0 > t1) continue;
+      }
+      if (t0 <= t1) return true;
+    }
+    return false;
   }
 
   private isThirdPersonCamActive(): boolean {
@@ -1232,11 +1278,26 @@ export class HortaEngine {
     }
     this.keys[e.key.toLowerCase()] = true;
     this.keys[e.code] = true;
+    if (this.goalShot) return;
     if ((e.key === 'e' || e.key === 'E' || e.code === 'KeyE') && this.mode === 'e' && this.phase === 'play') {
       this.triggerContextAction();
     }
     if ((e.key === 'f' || e.key === 'F' || e.code === 'KeyF') && this.mode === 'e' && this.phase === 'play') {
       this.kickNearestBall();
+    }
+    if (
+      this.mode === 'e' &&
+      this.phase === 'play' &&
+      this.activeCourt !== null &&
+      this.footballPosition === 'goleiro'
+    ) {
+      if ((e.key === 'q' || e.key === 'Q' || e.code === 'KeyQ') && !(this.isAdmin && this.adminFly)) {
+        this.goalkeeperDive(-1);
+      } else if (e.key === 'r' || e.key === 'R' || e.code === 'KeyR') {
+        this.goalkeeperDive(1);
+      } else if ((e.key === 'c' || e.key === 'C' || e.code === 'KeyC') && !(this.isAdmin && this.adminFly)) {
+        this.goalkeeperDive(0);
+      }
     }
     if ((e.code === 'Space' || e.key === ' ') && this.mode === 'e' && this.phase === 'play' && !(this.isAdmin && this.adminFly)) {
       this.jump();
@@ -1250,7 +1311,7 @@ export class HortaEngine {
 
   private handlePointerDown(e: PointerEvent) {
     this.sound.unlock();
-    if (this.phase === 'tour' || this.phase === 'gate') return;
+    if (this.phase === 'tour' || this.phase === 'gate' || this.goalShot) return;
     this.tourTween = null;
     if (
       document.activeElement instanceof HTMLElement &&
@@ -1287,7 +1348,7 @@ export class HortaEngine {
   }
 
   private handlePointerMove(e: PointerEvent) {
-    if (this.phase === 'tour' || this.phase === 'gate') return;
+    if (this.phase === 'tour' || this.phase === 'gate' || this.goalShot) return;
     if (!this.pointers.has(e.pointerId)) return;
     const o = this.pointers.get(e.pointerId)!;
     const dx = e.clientX - o[0];
@@ -1351,11 +1412,24 @@ export class HortaEngine {
     this.downPos = null;
   }
 
+  public tapAtScreenPoint(clientX: number, clientY: number) {
+    if (this.phase !== 'play') return;
+    if (this.mode === 'e' && this.sprayActive && this.hasSpray) {
+      const painted = this.trySprayAt(clientX, clientY);
+      if (painted) return;
+    }
+    this.pickAtCoords(clientX, clientY);
+  }
+
   private pickAt(e: PointerEvent) {
+    this.pickAtCoords(e.clientX, e.clientY);
+  }
+
+  private pickAtCoords(clientX: number, clientY: number) {
     const r = this.renderer.domElement.getBoundingClientRect();
     TEMP_NDC.set(
-      ((e.clientX - r.left) / r.width) * 2 - 1,
-      -(((e.clientY - r.top) / r.height) * 2 - 1)
+      ((clientX - r.left) / r.width) * 2 - 1,
+      -(((clientY - r.top) / r.height) * 2 - 1)
     );
     this.raycaster.setFromCamera(TEMP_NDC, this.camera);
 
@@ -1489,7 +1563,393 @@ export class HortaEngine {
     }
   }
 
+  private spawnSparks(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    biasDx = 0,
+    biasDz = 0
+  ) {
+    const budget = Math.max(0, 180 - this.sparks.length);
+    const actual = Math.min(count, budget);
+    for (let i = 0; i < actual; i++) {
+      const mat = this.sparkMats[Math.floor(Math.random() * this.sparkMats.length)];
+      const m = new THREE.Mesh(this.sparkGeo, mat);
+      const spread = 3.2 + Math.random() * 5.6;
+      const ang = Math.random() * Math.PI * 2;
+      const vx = Math.cos(ang) * spread + biasDx * (2.5 + Math.random() * 4.5);
+      const vy = 1.6 + Math.random() * 4.8;
+      const vz = Math.sin(ang) * spread + biasDz * (2.5 + Math.random() * 4.5);
+      m.position.set(
+        x + (Math.random() - 0.5) * 0.18,
+        Math.max(0.14, y + (Math.random() - 0.5) * 0.14),
+        z + (Math.random() - 0.5) * 0.18
+      );
+      m.lookAt(m.position.x + vx, m.position.y + vy, m.position.z + vz);
+      this.world.scene.add(m);
+      this.sparks.push({
+        m,
+        vx,
+        vy,
+        vz,
+        life: 0,
+        maxLife: 0.34 + Math.random() * 0.32,
+      });
+    }
+  }
+
+  private predictSureGoal(
+    ballIdx: number,
+    b: BallData,
+    dx: number,
+    dz: number
+  ): {
+    scoringTeam: FootballTeam;
+    goalX: number;
+    goalZ: number;
+    dirX: number;
+    dirZ: number;
+  } | null {
+    // Exige bola próxima ao chão e jogador na zona específica de finalização perto da área do gol
+    if (b.y > 0.85) return null;
+    const l = Math.hypot(dx, dz) || 1;
+    const ndx = dx / l;
+    const ndz = dz / l;
+
+    if (ballIdx === 0) {
+      // Quadra Coberta: zona específica de finalização entre 1.1m e 7.8m da linha do gol e alinhada à área
+      if (
+        ndx <= -0.58 &&
+        b.x >= -24.1 &&
+        b.x <= -17.3 &&
+        Math.abs(b.z - -32) <= 3.6
+      ) {
+        const t = (-25.15 - b.x) / ndx;
+        const zHit = b.z + ndz * t;
+        if (t >= 1.1 && t <= 7.8 && Math.abs(zHit - -32) <= 1.65) {
+          return {
+            scoringTeam: 'amarelo',
+            goalX: -25.15,
+            goalZ: zHit,
+            dirX: ndx,
+            dirZ: ndz,
+          };
+        }
+      }
+      if (
+        ndx >= 0.58 &&
+        b.x <= 12.1 &&
+        b.x >= 5.3 &&
+        Math.abs(b.z - -32) <= 3.6
+      ) {
+        const t = (13.15 - b.x) / ndx;
+        const zHit = b.z + ndz * t;
+        if (t >= 1.1 && t <= 7.8 && Math.abs(zHit - -32) <= 1.65) {
+          return {
+            scoringTeam: 'verde',
+            goalX: 13.15,
+            goalZ: zHit,
+            dirX: ndx,
+            dirZ: ndz,
+          };
+        }
+      }
+    } else if (ballIdx === 1) {
+      // Mini Campo: zona específica de finalização entre 0.9m e 5.4m da linha do gol
+      if (
+        ndz <= -0.58 &&
+        b.z >= -41.2 &&
+        b.z <= -36.7 &&
+        Math.abs(b.x - -36.5) <= 2.4
+      ) {
+        const t = (-42.15 - b.z) / ndz;
+        const xHit = b.x + ndx * t;
+        if (t >= 0.9 && t <= 5.4 && Math.abs(xHit - -36.5) <= 0.92) {
+          return {
+            scoringTeam: 'amarelo',
+            goalX: xHit,
+            goalZ: -42.15,
+            dirX: ndx,
+            dirZ: ndz,
+          };
+        }
+      }
+      if (
+        ndz >= 0.58 &&
+        b.z <= -24.9 &&
+        b.z >= -29.4 &&
+        Math.abs(b.x - -36.5) <= 2.4
+      ) {
+        const t = (-23.95 - b.z) / ndz;
+        const xHit = b.x + ndx * t;
+        if (t >= 0.9 && t <= 5.4 && Math.abs(xHit - -36.5) <= 0.92) {
+          return {
+            scoringTeam: 'verde',
+            goalX: xHit,
+            goalZ: -23.95,
+            dirX: ndx,
+            dirZ: ndz,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  private triggerGoalScore(
+    ballIdx: number,
+    scoringTeam: FootballTeam,
+    b: BallData,
+    fromCinematic: boolean
+  ) {
+    this.lastGoalAt = Date.now();
+    const courtKey = ballIdx === 0 ? 'quadra' : 'mini';
+    const isOwnGoal = scoringTeam !== this.footballTeam;
+    const goalType: GoalCelebrationType = isOwnGoal
+      ? 'contra'
+      : fromCinematic
+        ? 'supremo'
+        : 'normal';
+
+    const prev = this.footballScores[courtKey];
+    this.footballScores = {
+      ...this.footballScores,
+      [courtKey]: scoringTeam === 'verde' ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
+    };
+
+    if (isOwnGoal) {
+      this.sound.playOwnGoal();
+      this.spawnSparks(b.x, Math.max(0.5, b.y), b.z, 26, 0, 0);
+    } else {
+      this.goals += 1;
+      this.addScore(fromCinematic ? 8 : 5);
+      this.sound.playGoalFanfare();
+      this.spawnSparks(b.x, Math.max(0.5, b.y), b.z, fromCinematic ? 70 : 38, 0, 0);
+      if (!fromCinematic) {
+        this.showLocalPose('cheer', '', false);
+      }
+      this.completeMission('futebol');
+    }
+
+    this.callbacks.onGoalCelebration?.({
+      team: scoringTeam,
+      courtKey,
+      scorerName: this.localProfile.name || 'Visitante',
+      type: goalType,
+    });
+    this.callbacks.onRequestBallGoal?.(ballIdx, scoringTeam, goalType);
+    b.x = ballIdx === 0 ? -6 : -36.5;
+    b.y = 0.22;
+    b.z = ballIdx === 0 ? -32 : -33;
+    b.vx = 0;
+    b.vy = 0;
+    b.vz = 0;
+    this.callbacks.onRequestBallKick?.(ballIdx, b.x, b.z, 0, 0);
+    this.emitHud();
+  }
+
+  public triggerRemoteGoalCelebration(
+    team: FootballTeam,
+    courtKey: 'quadra' | 'mini',
+    scorerName: string,
+    goalType: GoalCelebrationType
+  ) {
+    const resolvedType: GoalCelebrationType = goalType === 'contra' ? 'contra' : 'equipe';
+    if (resolvedType === 'contra') {
+      this.sound.playOwnGoal();
+    } else {
+      this.sound.playTeamGoal();
+    }
+    const cx = courtKey === 'quadra' ? -6 : -36.5;
+    const cz = courtKey === 'quadra' ? -32 : -33;
+    this.spawnSparks(cx, 1.1, cz, 32, 0, 0);
+    this.callbacks.onGoalCelebration?.({
+      team,
+      courtKey,
+      scorerName,
+      type: resolvedType,
+    });
+  }
+
+  private spawnSaveShockwave(x: number, y: number, z: number, colorHex: number, scaleMax = 4.2) {
+    if (this.saveRings.length > 8) return;
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const m = new THREE.Mesh(this.saveRingGeo, mat);
+    m.position.set(x, Math.max(0.28, y), z);
+    m.lookAt(this.camera.position);
+    m.userData.keep = true;
+    this.world.scene.add(m);
+    this.saveRings.push({
+      m,
+      mat,
+      life: 0,
+      maxLife: scaleMax > 4 ? 0.55 : 0.42,
+    });
+  }
+
+  private triggerGoalkeeperSaveEffects(
+    ballIdx: number,
+    b: BallData,
+    preSpeed: number,
+    preY: number,
+    clearDx: number,
+    clearDz: number,
+    diving: boolean
+  ) {
+    const now = Date.now();
+    if (now - this.gkLastSaveAt < 750) return;
+
+    const inGoalBox =
+      ballIdx === 0
+        ? (b.x < -17.5 || b.x > 5.5) && Math.abs(b.z - -32) < 4.8
+        : (b.z < -38.0 || b.z > -28.0) && Math.abs(b.x - -36.5) < 3.6;
+
+    const isMovingShot = preSpeed >= 1.2 || preY >= 0.32 || inGoalBox;
+    if (!diving && !(inGoalBox && preSpeed >= 3.8)) return;
+
+    this.gkLastSaveAt = now;
+    const isMiracle = preSpeed >= 4.2 || (inGoalBox && (preSpeed >= 2.0 || preY >= 0.36));
+    const saveType: SaveCelebrationType = isMiracle ? 'milagre' : 'defesaca';
+    const points = isMiracle ? 4 : 2;
+    const courtKey = ballIdx === 0 ? 'quadra' : 'mini';
+
+    this.addScore(points);
+    this.sound.playGoalkeeperSave(isMiracle);
+    this.spawnSparks(
+      b.x,
+      Math.max(0.45, preY),
+      b.z,
+      isMiracle ? 46 : 26,
+      clearDx,
+      clearDz
+    );
+    this.spawnSaveShockwave(b.x, Math.max(0.45, preY), b.z, isMiracle ? 0x38bdf8 : 0x7dd3fc, isMiracle ? 4.8 : 3.6);
+    if (isMiracle) {
+      this.spawnSaveShockwave(b.x, Math.max(0.45, preY), b.z, 0xfde047, 5.4);
+    }
+
+    if (isMovingShot || diving) {
+      if (!this.photoMode && !this.goalShot && this.mode === 'e') {
+        this.ensureLocalAvatar();
+        if (this.localAvatar) {
+          this.localAvatar.pose = 'save';
+          this.localAvatar.poseUntil = now + 1350;
+          this.reactionCamUntil = now + 1250;
+          this.photoYaw = this.yaw + 0.42;
+          this.photoPit = 0.18;
+          this.photoDist = 3.2;
+          this.syncLocalAvatarPose();
+        }
+      } else if (this.localAvatar) {
+        this.localAvatar.pose = 'save';
+        this.localAvatar.poseUntil = now + 1350;
+      }
+
+      this.callbacks.onSaveCelebration?.({
+        team: this.footballTeam,
+        courtKey,
+        keeperName: this.localProfile.name || 'Goleiro',
+        type: saveType,
+      });
+      this.callbacks.onRequestBallSave?.(ballIdx, this.footballTeam, saveType);
+    }
+    this.emitHud();
+  }
+
+  public triggerRemoteSaveCelebration(
+    team: FootballTeam,
+    courtKey: 'quadra' | 'mini',
+    keeperName: string,
+    saveType: SaveCelebrationType
+  ) {
+    const isMiracle = saveType === 'milagre';
+    this.sound.playGoalkeeperSave(isMiracle);
+    const cx = courtKey === 'quadra' ? -6 : -36.5;
+    const cz = courtKey === 'quadra' ? -32 : -33;
+    this.spawnSparks(cx, 1.0, cz, isMiracle ? 34 : 20, 0, 0);
+    this.spawnSaveShockwave(cx, 0.9, cz, isMiracle ? 0x38bdf8 : 0x7dd3fc, 4.4);
+    this.callbacks.onSaveCelebration?.({
+      team,
+      courtKey,
+      keeperName,
+      type: saveType,
+    });
+  }
+
   private kickBallAction(idx: number, b: BallData) {
+    const dx = Math.sin(this.yaw);
+    const dz = Math.cos(this.yaw);
+    const sureGoal = this.predictSureGoal(idx, b, dx, dz);
+
+    if (
+      sureGoal &&
+      sureGoal.scoringTeam === this.footballTeam &&
+      !this.goalShot &&
+      !this.photoMode &&
+      Date.now() - this.lastGoalAt > 2000
+    ) {
+      if (this.isSitting) this.standUp();
+      this.reactionCamUntil = 0;
+      this.sprayActive = false;
+      this.pointers.clear();
+      this.paintingPointerId = null;
+
+      b.vx = 0;
+      b.vy = 0;
+      b.vz = 0;
+      b.y = 0.22;
+
+      const rawAvX = b.x - sureGoal.dirX * 0.64;
+      const rawAvZ = b.z - sureGoal.dirZ * 0.64;
+      const avatarX = idx === 0 ? clamp(rawAvX, -25.8, 13.8) : clamp(rawAvX, -41.0, -32.0);
+      const avatarZ = idx === 0 ? clamp(rawAvZ, -43.0, -21.0) : clamp(rawAvZ, -42.6, -23.4);
+      const shotYaw = Math.atan2(sureGoal.dirX, sureGoal.dirZ);
+
+      this.ensureLocalAvatar();
+      this.syncLocalAvatarAt(avatarX, avatarZ, shotYaw);
+      if (this.localAvatar) {
+        this.localAvatar.pose = 'none';
+        this.localAvatar.poseUntil = 0;
+        this.localAvatar.legLPivot.rotation.x = 0;
+        this.localAvatar.legRPivot.rotation.x = 0;
+        this.localAvatar.armLPivot.rotation.set(0, 0, 0.14);
+        this.localAvatar.armRPivot.rotation.set(0, 0, -0.14);
+        this.localAvatar.bodyGroup.rotation.set(0, 0, 0);
+      }
+
+      const lookDist = 4;
+      this.goalShot = {
+        ballIdx: idx,
+        scoringTeam: sureGoal.scoringTeam,
+        courtKey: idx === 0 ? 'quadra' : 'mini',
+        goalX: sureGoal.goalX,
+        goalZ: sureGoal.goalZ,
+        dirX: sureGoal.dirX,
+        dirZ: sureGoal.dirZ,
+        shotYaw,
+        avatarX,
+        avatarZ,
+        stage: 'windup',
+        stageTime: 0,
+        sparkAudioPlayed: false,
+        startCamPos: this.camera.position.clone(),
+        startLookTarget: new THREE.Vector3(
+          this.eye.x + Math.sin(this.yaw) * Math.cos(this.pit) * lookDist,
+          this.eye.y + Math.sin(this.pit) * lookDist,
+          this.eye.z + Math.cos(this.yaw) * Math.cos(this.pit) * lookDist
+        ),
+      };
+      this.emitHud();
+      return;
+    }
+
     const power =
       this.footballPosition === 'atacante'
         ? 15.8
@@ -1504,8 +1964,8 @@ export class HortaEngine {
         : this.footballPosition === 'goleiro'
           ? 3.8
           : 2.9;
-    this.kickBall(idx, b, Math.sin(this.yaw), Math.cos(this.yaw), power, true, loft);
-    this.showLocalPose('kick', 'Chute!');
+    this.kickBall(idx, b, dx, dz, power, true, loft);
+    this.showLocalPose('kick', 'Chute!', false);
   }
 
   public kickNearestBall(): boolean {
@@ -1522,6 +1982,103 @@ export class HortaEngine {
     }
     if (bestIdx === -1) return false;
     this.kickBallAction(bestIdx, this.world.balls[bestIdx]);
+    return true;
+  }
+
+  private getOutwardClearDir(ballIdx: number, b: BallData): [number, number] {
+    let clearDx = Math.sin(this.yaw);
+    let clearDz = Math.cos(this.yaw);
+    if (ballIdx === 0) {
+      if (b.x < -12 && clearDx < 0.35) clearDx = 0.65;
+      else if (b.x > 0 && clearDx > -0.35) clearDx = -0.65;
+    } else {
+      if (b.z < -33 && clearDz < 0.35) clearDz = 0.65;
+      else if (b.z > -33 && clearDz > -0.35) clearDz = -0.65;
+    }
+    const len = Math.hypot(clearDx, clearDz) || 1;
+    return [clearDx / len, clearDz / len];
+  }
+
+  public goalkeeperDive(dir: -1 | 0 | 1): boolean {
+    if (
+      this.mode !== 'e' ||
+      this.phase !== 'play' ||
+      this.goalShot ||
+      this.activeCourt === null ||
+      this.footballPosition !== 'goleiro'
+    ) {
+      return false;
+    }
+    if (this.frozenByAdmin && !this.isAdmin) {
+      this.callbacks.onToast('Movimentação pausada pelo apresentador.');
+      return false;
+    }
+    const now = Date.now();
+    if (now < this.gkCooldownUntil) return false;
+
+    if (this.isSitting) {
+      this.standUp();
+    }
+
+    // In HortaEngine: right vector from yaw is (-cos(yaw), sin(yaw))
+    const rightX = -Math.cos(this.yaw);
+    const rightZ = Math.sin(this.yaw);
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+
+    if (dir !== 0) {
+      this.gkDiveVx = rightX * dir * 10.6;
+      this.gkDiveVz = rightZ * dir * 10.6;
+      this.gkDiveTimer = 0.48;
+      if (this.jumpHeight <= 0.05 && this.jumpVy <= 0.1 && !(this.isAdmin && this.adminFly)) {
+        this.jumpVy = 3.8;
+      }
+    } else {
+      this.gkDiveVx = fwdX * 7.8;
+      this.gkDiveVz = fwdZ * 7.8;
+      this.gkDiveTimer = 0.42;
+    }
+    this.gkCooldownUntil = now + 520;
+
+    let savedBall: {
+      idx: number;
+      b: BallData;
+      preSpeed: number;
+      preY: number;
+      clearDx: number;
+      clearDz: number;
+    } | null = null;
+    for (let i = 0; i < this.world.balls.length; i++) {
+      const b = this.world.balls[i];
+      const dd = Math.hypot(b.x - this.eye.x, b.z - this.eye.z);
+      if (dd <= 3.25) {
+        const preSpeed = Math.hypot(b.vx, b.vz);
+        const preY = b.y;
+        const [clearDx, clearDz] = this.getOutwardClearDir(i, b);
+        this.kickBall(i, b, clearDx, clearDz, 13.8, true, 3.2);
+        if (!savedBall || preSpeed > savedBall.preSpeed) {
+          savedBall = { idx: i, b, preSpeed, preY, clearDx, clearDz };
+        }
+      }
+    }
+
+    if (savedBall) {
+      this.triggerGoalkeeperSaveEffects(
+        savedBall.idx,
+        savedBall.b,
+        savedBall.preSpeed,
+        savedBall.preY,
+        savedBall.clearDx,
+        savedBall.clearDz,
+        true
+      );
+    } else {
+      this.sound.playJump();
+      if (this.photoMode) {
+        this.showLocalPose('jump', '', false);
+      }
+    }
+    this.emitHud();
     return true;
   }
 
@@ -1564,7 +2121,7 @@ export class HortaEngine {
       this.standUp();
     }
     if (this.jumpHeight <= 0.03 && this.jumpVy <= 0.1) {
-      this.jumpVy = 6.8;
+      this.jumpVy = this.isAdmin && this.adminSuperJump ? 12.6 : 6.8;
       this.sound.playJump();
       if (this.photoMode && this.localAvatar) {
         this.localAvatar.pose = 'jump';
@@ -1762,6 +2319,18 @@ export class HortaEngine {
       armLRotZ = 0.1;
       armRRotZ = -0.1;
       bodyRotX = 0.04;
+    } else if (activePose === 'save') {
+      // Heroic outstretched goalkeeper dive/parry pose
+      const pulse = Math.sin(tSec * 10) * 0.08;
+      bodyY += 0.24 + Math.abs(Math.sin(tSec * 6)) * 0.08;
+      bodyRotX = -0.22;
+      bodyRotZ = 0.28 + pulse;
+      armLRotX = -1.65;
+      armRRotX = -1.65;
+      armLRotZ = 1.05;
+      armRRotZ = -1.05;
+      legLRot = 0.42;
+      legRRot = -0.55;
     }
 
     const sm = Math.min(1, dt * 14);
@@ -1922,16 +2491,202 @@ export class HortaEngine {
       }
     }
 
-    if (this.phase === 'play' && this.mode === 'e') {
+    if (this.goalShot && this.phase === 'play' && this.mode === 'e') {
+      const gs = this.goalShot;
+      const b = this.world.balls[gs.ballIdx];
+      const av = this.localAvatar;
+      gs.stageTime += dt;
+
+      if (!b) {
+        this.goalShot = null;
+      } else if (gs.stage === 'windup') {
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        const dur = 0.9;
+        const u = clamp(gs.stageTime / dur, 0, 1);
+        const ease = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+
+        const perpX = gs.dirZ;
+        const perpZ = -gs.dirX;
+        const heroCamX = gs.avatarX - gs.dirX * 2.4 + perpX * 1.9;
+        const heroCamY = 1.55;
+        const heroCamZ = gs.avatarZ - gs.dirZ * 2.4 + perpZ * 1.9;
+        const heroLookX = b.x + gs.dirX * 1.1;
+        const heroLookY = 0.72;
+        const heroLookZ = b.z + gs.dirZ * 1.1;
+
+        this.camera.position.set(
+          gs.startCamPos.x + (heroCamX - gs.startCamPos.x) * ease,
+          gs.startCamPos.y + (heroCamY - gs.startCamPos.y) * ease,
+          gs.startCamPos.z + (heroCamZ - gs.startCamPos.z) * ease
+        );
+        this.camera.lookAt(
+          gs.startLookTarget.x + (heroLookX - gs.startLookTarget.x) * ease,
+          gs.startLookTarget.y + (heroLookY - gs.startLookTarget.y) * ease,
+          gs.startLookTarget.z + (heroLookZ - gs.startLookTarget.z) * ease
+        );
+
+        if (av) {
+          av.g.visible = true;
+          av.g.position.set(gs.avatarX, 0, gs.avatarZ);
+          av.g.rotation.y = gs.shotYaw;
+          av.legRPivot.rotation.x = ease * 1.08;
+          av.legLPivot.rotation.x = -ease * 0.22;
+          av.armLPivot.rotation.x = -ease * 0.78;
+          av.armLPivot.rotation.z = 0.14 + ease * 0.34;
+          av.armRPivot.rotation.x = ease * 0.56;
+          av.armRPivot.rotation.z = -0.14 - ease * 0.24;
+          av.bodyGroup.rotation.x = -ease * 0.14;
+          av.bodyGroup.position.y = 0;
+          av.headGroup.rotation.y = 0;
+        }
+
+        if (gs.stageTime >= dur) {
+          gs.stage = 'contact';
+          gs.stageTime = 0;
+        }
+      } else if (gs.stage === 'contact') {
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        const dur = 0.44;
+        const u = clamp(gs.stageTime / dur, 0, 1);
+
+        const perpX = gs.dirZ;
+        const perpZ = -gs.dirX;
+        const closeCamX = gs.avatarX - gs.dirX * 1.9 + perpX * 1.65;
+        const closeCamY = 1.28;
+        const closeCamZ = gs.avatarZ - gs.dirZ * 1.9 + perpZ * 1.65;
+        this.camera.position.lerp(TEMP_VEC3.set(closeCamX, closeCamY, closeCamZ), Math.min(1, dt * 6));
+        this.camera.lookAt(b.x + gs.dirX * 0.4, 0.55, b.z + gs.dirZ * 0.4);
+
+        if (u < 0.32) {
+          const swingU = u / 0.32;
+          const easeSwing = swingU * swingU;
+          if (av) {
+            av.legRPivot.rotation.x = 1.08 - easeSwing * 1.02;
+            av.legLPivot.rotation.x = -0.22 + easeSwing * 0.32;
+            av.bodyGroup.rotation.x = -0.14 + easeSwing * 0.2;
+          }
+        } else {
+          if (!gs.sparkAudioPlayed) {
+            gs.sparkAudioPlayed = true;
+            this.sound.playSparkCharge();
+            this.spawnSparks(b.x, b.y + 0.1, b.z, 22, gs.dirX, gs.dirZ);
+          } else {
+            this.spawnSparks(b.x, b.y + 0.08, b.z, 5, gs.dirX, gs.dirZ);
+          }
+          const pressU = (u - 0.32) / 0.68;
+          if (av) {
+            av.legRPivot.rotation.x = 0.06 - pressU * 0.32;
+            av.armLPivot.rotation.x = -0.78 + pressU * 0.4;
+            av.armRPivot.rotation.x = 0.56 - pressU * 0.45;
+            av.bodyGroup.rotation.x = 0.06 + pressU * 0.1;
+          }
+        }
+
+        if (gs.stageTime >= dur) {
+          this.sound.playPowerKick();
+          this.spawnSparks(b.x, b.y + 0.12, b.z, 44, gs.dirX, gs.dirZ);
+          if (av) {
+            av.legRPivot.rotation.x = -1.32;
+            av.legLPivot.rotation.x = 0.28;
+            av.armLPivot.rotation.x = 0.48;
+            av.armRPivot.rotation.x = -0.88;
+            av.bodyGroup.rotation.x = 0.16;
+          }
+          const rocketSpeed = 27.5;
+          b.vx = gs.dirX * rocketSpeed;
+          b.vz = gs.dirZ * rocketSpeed;
+          b.vy = 2.05;
+          this.callbacks.onRequestBallKick?.(gs.ballIdx, b.x, b.z, b.vx, b.vz);
+          gs.stage = 'flight';
+          gs.stageTime = 0;
+        }
+      } else if (gs.stage === 'flight') {
+        const toGoalX = gs.goalX - b.x;
+        const toGoalZ = gs.goalZ - b.z;
+        const rem = Math.hypot(toGoalX, toGoalZ) || 1;
+        const unstoppableSpeed = 27.5;
+        b.vx = (toGoalX / rem) * unstoppableSpeed;
+        b.vz = (toGoalZ / rem) * unstoppableSpeed;
+        b.y = clamp(b.y, 0.22, gs.ballIdx === 0 ? 1.7 : 1.35);
+
+        this.spawnSparks(b.x, b.y, b.z, 4, -gs.dirX, -gs.dirZ);
+
+        const followCamX = gs.avatarX - gs.dirX * 3.1;
+        const followCamY = 2.15;
+        const followCamZ = gs.avatarZ - gs.dirZ * 3.1;
+        this.camera.position.lerp(TEMP_VEC3.set(followCamX, followCamY, followCamZ), Math.min(1, dt * 5));
+        this.camera.lookAt(
+          b.x * 0.72 + gs.goalX * 0.28,
+          Math.max(0.75, b.y + 0.25),
+          b.z * 0.72 + gs.goalZ * 0.28
+        );
+
+        const crossedGoal =
+          (gs.ballIdx === 0 &&
+            (gs.scoringTeam === 'amarelo' ? b.x <= -25.05 : b.x >= 13.05)) ||
+          (gs.ballIdx === 1 &&
+            (gs.scoringTeam === 'amarelo' ? b.z <= -42.05 : b.z >= -23.95)) ||
+          gs.stageTime >= 2.6;
+
+        if (crossedGoal) {
+          if (gs.stageTime >= 2.6) {
+            b.x = gs.goalX;
+            b.z = gs.goalZ;
+          }
+          this.triggerGoalScore(gs.ballIdx, gs.scoringTeam, b, true);
+          gs.stage = 'celebrate';
+          gs.stageTime = 0;
+        }
+      } else if (gs.stage === 'celebrate') {
+        this.eye.set(gs.avatarX, 1.7, gs.avatarZ);
+        this.yaw = gs.shotYaw;
+        this.pit = -0.04;
+        if (av) {
+          av.g.visible = true;
+          av.pose = 'cheer';
+          av.poseUntil = now + 1500;
+          this.animateAvatar(av, dt, tSec, 0, now);
+        }
+
+        if (gs.stageTime > 0.65) {
+          const retU = clamp((gs.stageTime - 0.65) / 0.5, 0, 1);
+          this.camera.position.lerp(this.eye, Math.min(1, dt * (8 + retU * 14)));
+          this.camera.lookAt(
+            this.eye.x + Math.sin(this.yaw) * 4,
+            this.eye.y - 0.16,
+            this.eye.z + Math.cos(this.yaw) * 4
+          );
+          if (av && retU > 0.78) {
+            av.g.visible = false;
+          }
+        }
+
+        if (gs.stageTime >= 1.15) {
+          if (av) {
+            av.pose = 'none';
+            av.poseUntil = 0;
+            av.g.visible = this.photoMode;
+          }
+          this.goalShot = null;
+          this.updateCamera();
+          this.emitHud();
+        }
+      }
+    } else if (this.phase === 'play' && this.mode === 'e') {
       const fw = -this.jy + kf;
       const st = this.jx + ks;
       const isFrozen = this.frozenByAdmin && !this.isAdmin;
+      const divingNow = this.gkDiveTimer > 0 && !isFrozen;
       if (isFrozen && (fw || st)) {
         if (now - this.lastFrozenToast > 3000) {
           this.lastFrozenToast = now;
           this.callbacks.onToast('O apresentador pausou os visitantes para explicação.');
         }
-      } else if (fw || st || kv || jumpingNow) {
+      } else if (fw || st || kv || jumpingNow || divingNow) {
         if (!this.photoMode && this.reactionCamUntil > 0 && (fw || st)) {
           this.reactionCamUntil = 0;
           if (this.localAvatar) {
@@ -1940,13 +2695,21 @@ export class HortaEngine {
           }
           this.emitHud();
         }
-        if (this.isSitting && (fw || st)) {
+        if (this.isSitting && (fw || st || divingNow)) {
           this.standUp();
         }
         const sp = 7.5 * (this.isAdmin ? this.adminSpeed : 1);
         const moveBaseYaw = this.photoMode ? this.photoYaw : this.yaw;
-        const dx = (Math.sin(moveBaseYaw) * fw - Math.cos(moveBaseYaw) * st) * sp * dt;
-        const dz = (Math.cos(moveBaseYaw) * fw + Math.sin(moveBaseYaw) * st) * sp * dt;
+        let dx = (Math.sin(moveBaseYaw) * fw - Math.cos(moveBaseYaw) * st) * sp * dt;
+        let dz = (Math.cos(moveBaseYaw) * fw + Math.sin(moveBaseYaw) * st) * sp * dt;
+        if (divingNow) {
+          dx += this.gkDiveVx * dt;
+          dz += this.gkDiveVz * dt;
+          const diveDecay = Math.pow(0.06, dt);
+          this.gkDiveVx *= diveDecay;
+          this.gkDiveVz *= diveDecay;
+          this.gkDiveTimer = Math.max(0, this.gkDiveTimer - dt);
+        }
         this.eye.x += dx;
         this.eye.z += dz;
         if (this.photoMode && (Math.abs(dx) > 1e-4 || Math.abs(dz) > 1e-4)) {
@@ -2067,10 +2830,12 @@ export class HortaEngine {
     const ex = this.mode === 'e' && this.phase === 'play' && this.eye.y < 4.5;
     const frictionRate = this.ballGravity === 'lua' ? 0.65 : this.ballGravity === 'turbo' ? 0.45 : 0.3;
     const ballGravityAcc = this.ballGravity === 'lua' ? 5.8 : 16.5;
-    const touchRadius = this.footballPosition === 'goleiro' ? 1.5 : 0.92;
-    const touchPower =
-      this.footballPosition === 'goleiro'
-        ? 11.0
+    const gkDiving = this.footballPosition === 'goleiro' && this.gkDiveTimer > 0;
+    const touchRadius = gkDiving ? 3.1 : this.footballPosition === 'goleiro' ? 1.55 : 0.92;
+    const touchPower = gkDiving
+      ? 13.5
+      : this.footballPosition === 'goleiro'
+        ? 11.2
         : this.footballPosition === 'atacante'
           ? 6.6
           : 5.6;
@@ -2078,7 +2843,7 @@ export class HortaEngine {
     let closestBallDist: number | null = null;
     for (let ballIdx = 0; ballIdx < balls.length; ballIdx++) {
       const b = balls[ballIdx];
-      if (ex) {
+      if (ex && !(this.goalShot && this.goalShot.ballIdx === ballIdx)) {
         const dx = b.x - this.eye.x;
         const dz = b.z - this.eye.z;
         const dd = Math.hypot(dx, dz);
@@ -2086,8 +2851,13 @@ export class HortaEngine {
           closestBallDist = dd;
         }
         if (dd < touchRadius && dd > 0.001) {
-          const kickDx = this.footballPosition === 'goleiro' ? Math.sin(this.yaw) : dx;
-          const kickDz = this.footballPosition === 'goleiro' ? Math.cos(this.yaw) : dz;
+          const preSpeed = Math.hypot(b.vx, b.vz);
+          const preY = b.y;
+          let kickDx = dx;
+          let kickDz = dz;
+          if (this.footballPosition === 'goleiro') {
+            [kickDx, kickDz] = this.getOutwardClearDir(ballIdx, b);
+          }
           this.kickBall(
             ballIdx,
             b,
@@ -2095,8 +2865,11 @@ export class HortaEngine {
             kickDz,
             touchPower,
             true,
-            this.footballPosition === 'goleiro' ? 2.6 : 1.1
+            this.footballPosition === 'goleiro' ? (gkDiving ? 3.2 : 2.5) : 1.1
           );
+          if (this.footballPosition === 'goleiro') {
+            this.triggerGoalkeeperSaveEffects(ballIdx, b, preSpeed, preY, kickDx, kickDz, gkDiving);
+          }
         }
       }
       b.x += b.vx * dt;
@@ -2115,7 +2888,11 @@ export class HortaEngine {
       }
       const q = b.b;
 
-      if (ex && now - this.lastGoalAt > 2000) {
+      if (
+        ex &&
+        now - this.lastGoalAt > 2000 &&
+        !(this.goalShot && this.goalShot.ballIdx === ballIdx)
+      ) {
         let scoringTeam: FootballTeam | null = null;
         if (ballIdx === 0 && Math.abs(b.z - -32) < 2.2 && b.y < 2.25) {
           if (b.x <= -25.05) scoringTeam = 'amarelo';
@@ -2125,29 +2902,7 @@ export class HortaEngine {
           else if (b.z >= -23.95) scoringTeam = 'verde';
         }
         if (scoringTeam) {
-          this.lastGoalAt = now;
-          const courtKey = ballIdx === 0 ? 'quadra' : 'mini';
-          const prev = this.footballScores[courtKey];
-          this.footballScores = {
-            ...this.footballScores,
-            [courtKey]: scoringTeam === 'verde' ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
-          };
-          this.goals += 1;
-          this.addScore(5);
-          this.sound.playGoalFanfare();
-          this.showLocalPose('cheer', '', false);
-          this.callbacks.onToast(
-            `GOOOL do Time ${scoringTeam === 'verde' ? 'Verde' : 'Amarelo'}! +5 pontos`
-          );
-          this.completeMission('futebol');
-          this.callbacks.onRequestBallGoal?.(ballIdx, scoringTeam);
-          b.x = ballIdx === 0 ? -6 : -36.5;
-          b.y = 0.22;
-          b.z = ballIdx === 0 ? -32 : -33;
-          b.vx = 0;
-          b.vy = 0;
-          b.vz = 0;
-          this.callbacks.onRequestBallKick?.(ballIdx, b.x, b.z, 0, 0);
+          this.triggerGoalScore(ballIdx, scoringTeam, b, false);
         }
       }
 
@@ -2195,6 +2950,37 @@ export class HortaEngine {
       }
     }
 
+    for (let i = this.sparks.length - 1; i >= 0; i--) {
+      const s = this.sparks[i];
+      s.life += dt;
+      s.vy -= 12 * dt;
+      s.m.position.x += s.vx * dt;
+      s.m.position.y += s.vy * dt;
+      s.m.position.z += s.vz * dt;
+      s.m.lookAt(s.m.position.x + s.vx, s.m.position.y + s.vy, s.m.position.z + s.vz);
+      const shrink = Math.max(0.05, 1 - s.life / s.maxLife);
+      s.m.scale.setScalar(shrink);
+      if (s.life >= s.maxLife || s.m.position.y < 0.04) {
+        this.world.scene.remove(s.m);
+        this.sparks.splice(i, 1);
+      }
+    }
+
+    for (let i = this.saveRings.length - 1; i >= 0; i--) {
+      const r = this.saveRings[i];
+      r.life += dt;
+      const u = Math.min(1, r.life / r.maxLife);
+      const scale = 1 + u * 4.2;
+      r.m.scale.setScalar(scale);
+      r.m.lookAt(this.camera.position);
+      r.mat.opacity = 0.9 * (1 - u);
+      if (r.life >= r.maxLife) {
+        this.world.scene.remove(r.m);
+        r.mat.dispose();
+        this.saveRings.splice(i, 1);
+      }
+    }
+
     // Remote avatars smooth damping, shortest-angle turning, limb/hand pose & speech bubble expiration
     const dampPos = 1 - Math.exp(-10 * dt);
     const dampRot = 1 - Math.exp(-10 * dt);
@@ -2207,6 +2993,20 @@ export class HortaEngine {
       av.g.rotation.y += wrapAngle(av.tyaw - av.g.rotation.y) * dampRot;
 
       this.animateAvatar(av, dt, tSec, speedEst, now);
+
+      const camDist = Math.hypot(
+        av.g.position.x - this.camera.position.x,
+        av.g.position.z - this.camera.position.z
+      );
+      av.nameSprite.visible =
+        av.g.visible &&
+        camDist < 22 &&
+        !this.isLineBlockedByWall(
+          this.camera.position.x,
+          this.camera.position.z,
+          av.g.position.x,
+          av.g.position.z
+        );
 
       if (av.emoteSprite) {
         if (now > av.emoteUntil) {
@@ -2222,7 +3022,7 @@ export class HortaEngine {
     });
 
     // Local avatar animation in 3rd-person Photo Mode
-    if (this.localAvatar && this.localAvatar.g.visible && this.phase === 'play') {
+    if (this.localAvatar && this.localAvatar.g.visible && this.phase === 'play' && !this.goalShot) {
       if (this.isSitting) {
         this.localAvatar.pose = 'sit';
         this.localAvatar.poseUntil = now + 400;
@@ -2343,6 +3143,7 @@ export class HortaEngine {
         score: this.score,
         goals: this.goals,
         stampsCount: this.selos.length,
+        invisible: this.isAdmin && this.adminInvisible,
       });
     }
 
@@ -2418,6 +3219,8 @@ export class HortaEngine {
       adminFly: this.adminFly,
       adminNoclip: this.adminNoclip,
       adminSpeed: this.adminSpeed,
+      adminSuperJump: this.adminSuperJump,
+      adminInvisible: this.adminInvisible,
       frozen: this.frozenByAdmin && !this.isAdmin,
       skyPreset: this.skyPreset,
       ballGravity: this.ballGravity,
@@ -2626,7 +3429,7 @@ export class HortaEngine {
     const targetGender: AvatarGender = p.gender === 'feminino' ? 'feminino' : 'masculino';
     const targetAdmin = Boolean(p.isAdmin);
     let av = this.remoteAvatars.get(p.id);
-    if (!p.active) {
+    if (!p.active || p.invisible) {
       if (av) av.g.visible = false;
       return;
     }
@@ -2737,6 +3540,7 @@ export class HortaEngine {
   }
 
   public syncBallFromServer(ballIndex: number, x: number, z: number, vx: number, vz: number) {
+    if (this.goalShot && this.goalShot.ballIdx === ballIndex) return;
     const b = this.world.balls[ballIndex];
     if (!b) return;
     b.x = x;
@@ -3264,8 +4068,353 @@ export class HortaEngine {
 
   public setAdminSpeed(mult: number) {
     if (!this.isAdmin) return;
-    this.adminSpeed = clamp(mult, 1, 4);
+    this.adminSpeed = clamp(mult, 1, 5);
     this.emitHud();
+  }
+
+  public setAdminSuperJump(enabled: boolean) {
+    if (!this.isAdmin) return;
+    this.adminSuperJump = enabled;
+    this.emitHud();
+  }
+
+  public setAdminInvisible(enabled: boolean) {
+    if (!this.isAdmin) return;
+    this.adminInvisible = enabled;
+    this.emitHud();
+  }
+
+  public summonBall(idx: 0 | 1) {
+    if (!this.isAdmin) return;
+    const b = this.world.balls[idx];
+    if (!b) return;
+    const q = b.b;
+    const tx = clamp(this.eye.x + Math.sin(this.yaw) * 1.6, q[0] + 0.4, q[1] - 0.4);
+    const tz = clamp(this.eye.z + Math.cos(this.yaw) * 1.6, q[2] + 0.4, q[3] - 0.4);
+    b.x = tx;
+    b.y = 0.45;
+    b.z = tz;
+    b.vx = 0;
+    b.vy = 1.6;
+    b.vz = 0;
+    this.sound.playWhistle();
+    this.callbacks.onRequestBallKick?.(idx, b.x, b.z, 0, 0);
+    this.callbacks.onToast(
+      `Bola ${idx === 0 ? 'da Quadra Coberta' : 'do Mini Campo'} trazida ao campo.`
+    );
+  }
+
+  public launchFireworks(x?: number, z?: number, silent = false) {
+    const fx = x ?? this.eye.x;
+    const fz = z ?? this.eye.z;
+    for (let burst = 0; burst < 3; burst++) {
+      const ox = fx + (Math.random() - 0.5) * 4.5;
+      const oz = fz + (Math.random() - 0.5) * 4.5;
+      const oy = 2.6 + Math.random() * 2.4;
+      this.spawnSparks(ox, oy, oz, 26, 0, 0);
+    }
+    this.sound.playChime();
+    if (!silent) {
+      this.callbacks.onToast('Show de fogos disparado na escola!');
+    }
+  }
+
+  public grantLocalSpray(fromAdmin = false) {
+    this.hasSpray = true;
+    this.sound.playChime();
+    if (fromAdmin) {
+      this.callbacks.onToast('O apresentador liberou o Spray de pintura para você!');
+    }
+    this.emitHud();
+  }
+
+  public resetGoldenSeeds(fromAdmin = false) {
+    this.collectedSeedIds.clear();
+    try {
+      localStorage.removeItem('horta_seeds');
+    } catch {
+      // Ignore
+    }
+    this.world.goldenSeeds.forEach((sd) => {
+      sd.collected = false;
+      sd.mesh.visible = true;
+    });
+    if (fromAdmin) {
+      this.sound.playChime();
+      this.callbacks.onToast('Todas as Sementes Douradas foram reativadas no mapa!');
+    }
+    this.emitHud();
+  }
+
+  public runAdminTest(testId: AdminTestId) {
+    if (!this.isAdmin) return;
+    const now = Date.now();
+    const ball0 = this.world.balls[0];
+
+    switch (testId) {
+      case 'goal_supremo_3d': {
+        this.footballTeam = 'amarelo';
+        this.footballPosition = 'atacante';
+        this.photoMode = false;
+        this.isSitting = false;
+        this.mode = 'e';
+        this.phase = 'play';
+        this.lastGoalAt = 0;
+        this.goalShot = null;
+        this.eye.set(-18.6, 1.7, -32.0);
+        this.yaw = -Math.PI / 2;
+        this.pit = -0.05;
+        if (ball0) {
+          ball0.x = -19.5;
+          ball0.y = 0.22;
+          ball0.z = -32.0;
+          ball0.vx = 0;
+          ball0.vy = 0;
+          ball0.vz = 0;
+          ball0.g.position.set(ball0.x, ball0.y, ball0.z);
+          this.updateCamera();
+          this.kickBallAction(0, ball0);
+        }
+        break;
+      }
+      case 'setup_sure_goal_zone': {
+        this.footballTeam = 'amarelo';
+        this.footballPosition = 'atacante';
+        this.photoMode = false;
+        this.isSitting = false;
+        this.mode = 'e';
+        this.phase = 'play';
+        this.goalShot = null;
+        this.eye.set(-18.6, 1.7, -32.0);
+        this.yaw = -Math.PI / 2;
+        this.pit = -0.06;
+        if (ball0) {
+          ball0.x = -19.55;
+          ball0.y = 0.22;
+          ball0.z = -32.0;
+          ball0.vx = 0;
+          ball0.vy = 0;
+          ball0.vz = 0;
+        }
+        this.updateCamera();
+        this.callbacks.onToast('Posição exata do Chute Indefensável pronta! Aperte Chutar.');
+        this.emitHud();
+        break;
+      }
+      case 'goal_overlay_supremo':
+      case 'goal_overlay_normal':
+      case 'goal_overlay_equipe':
+      case 'goal_overlay_contra': {
+        const typeMap: Record<
+          'goal_overlay_supremo' | 'goal_overlay_normal' | 'goal_overlay_equipe' | 'goal_overlay_contra',
+          GoalCelebrationType
+        > = {
+          goal_overlay_supremo: 'supremo',
+          goal_overlay_normal: 'normal',
+          goal_overlay_equipe: 'equipe',
+          goal_overlay_contra: 'contra',
+        };
+        const gType = typeMap[testId];
+        if (gType === 'contra') {
+          this.sound.playOwnGoal();
+        } else if (gType === 'equipe') {
+          this.sound.playTeamGoal();
+        } else {
+          this.sound.playGoalFanfare();
+        }
+        this.spawnSparks(this.eye.x, 1.4, this.eye.z, gType === 'supremo' ? 70 : 38, 0, 0);
+        this.callbacks.onGoalCelebration?.({
+          team: this.footballTeam,
+          courtKey: 'quadra',
+          scorerName: this.localProfile.name || 'Administrador',
+          type: gType,
+        });
+        break;
+      }
+      case 'save_milagre':
+      case 'save_defesaca': {
+        const isMiracle = testId === 'save_milagre';
+        const saveType: SaveCelebrationType = isMiracle ? 'milagre' : 'defesaca';
+        this.sound.playGoalkeeperSave(isMiracle);
+        this.spawnSparks(this.eye.x, 1.2, this.eye.z, isMiracle ? 46 : 26, Math.sin(this.yaw), Math.cos(this.yaw));
+        this.spawnSaveShockwave(this.eye.x, 1.1, this.eye.z, isMiracle ? 0x38bdf8 : 0x7dd3fc, isMiracle ? 4.8 : 3.6);
+        if (isMiracle) {
+          this.spawnSaveShockwave(this.eye.x, 1.1, this.eye.z, 0xfde047, 5.4);
+        }
+        if (this.mode === 'e' && !this.photoMode) {
+          this.ensureLocalAvatar();
+          if (this.localAvatar) {
+            this.localAvatar.pose = 'save';
+            this.localAvatar.poseUntil = now + 1350;
+            this.reactionCamUntil = now + 1250;
+            this.photoYaw = this.yaw + 0.42;
+            this.photoPit = 0.18;
+            this.photoDist = 3.2;
+            this.syncLocalAvatarPose();
+            this.updateCamera();
+          }
+        }
+        this.callbacks.onSaveCelebration?.({
+          team: this.footballTeam,
+          courtKey: 'quadra',
+          keeperName: this.localProfile.name || 'Goleiro ADM',
+          type: saveType,
+        });
+        break;
+      }
+      case 'setup_gk_save_live': {
+        this.footballTeam = 'verde';
+        this.footballPosition = 'goleiro';
+        this.photoMode = false;
+        this.isSitting = false;
+        this.mode = 'e';
+        this.phase = 'play';
+        this.gkLastSaveAt = 0;
+        this.eye.set(-24.2, 1.7, -32.0);
+        this.yaw = Math.PI / 2;
+        this.pit = -0.05;
+        if (ball0) {
+          ball0.x = -16.8;
+          ball0.y = 0.65;
+          ball0.z = -31.7 + (Math.random() - 0.5) * 1.4;
+          ball0.vx = -6.8;
+          ball0.vy = 2.4;
+          ball0.vz = 0;
+        }
+        this.sound.playWhistle();
+        this.updateCamera();
+        this.callbacks.onToast('Bola a caminho do gol! Use Q / C / R ou os botões de Defesa!');
+        this.emitHud();
+        break;
+      }
+      case 'spawn_ball_shot': {
+        if (ball0) {
+          ball0.x = -17.2;
+          ball0.y = 0.72;
+          ball0.z = -32.0 + (Math.random() - 0.5) * 1.6;
+          ball0.vx = -7.6;
+          ball0.vy = 2.2;
+          ball0.vz = 0;
+          this.sound.playKick();
+          this.spawnSparks(ball0.x, ball0.y, ball0.z, 18, -1, 0);
+        }
+        break;
+      }
+      case 'pose_save':
+      case 'pose_kick':
+      case 'pose_cheer':
+      case 'pose_jump':
+      case 'pose_clap':
+      case 'pose_wave':
+      case 'pose_thumbsup':
+      case 'pose_sit': {
+        const pose = testId.replace('pose_', '') as AvatarPose;
+        if (this.mode !== 'e') this.setMode('e', false);
+        this.photoMode = false;
+        this.showLocalPose(pose, '', true);
+        break;
+      }
+      case 'cutscene_tour': {
+        this.startTourCutscene();
+        break;
+      }
+      case 'cutscene_gate': {
+        this.startGateEntryCutscene();
+        break;
+      }
+      case 'fx_sparks': {
+        const fx = this.eye.x + Math.sin(this.yaw) * 2.2;
+        const fz = this.eye.z + Math.cos(this.yaw) * 2.2;
+        this.spawnSparks(fx, 1.3, fz, 55, 0, 0);
+        this.sound.playChime();
+        break;
+      }
+      case 'fx_shockwave': {
+        const fx = this.eye.x + Math.sin(this.yaw) * 2.2;
+        const fz = this.eye.z + Math.cos(this.yaw) * 2.2;
+        this.spawnSaveShockwave(fx, 1.2, fz, 0x38bdf8, 5.2);
+        this.spawnSaveShockwave(fx, 1.2, fz, 0xfde047, 4.4);
+        this.sound.playGoalkeeperSave(true);
+        break;
+      }
+      case 'fx_water': {
+        const fx = this.eye.x + Math.sin(this.yaw) * 1.8;
+        const fz = this.eye.z + Math.cos(this.yaw) * 1.8;
+        for (let k = 0; k < 22; k++) {
+          const d = new THREE.Mesh(this.dropGeo, this.dropMat);
+          d.position.set(fx + (Math.random() - 0.5) * 0.8, 1.6, fz + (Math.random() - 0.5) * 0.8);
+          this.world.scene.add(d);
+          this.drops.push({
+            m: d,
+            vx: (Math.random() - 0.5) * 2.4,
+            vy: 2.0 + Math.random() * 2.2,
+            vz: (Math.random() - 0.5) * 2.4,
+            t: 0,
+          });
+        }
+        this.sound.playWater();
+        break;
+      }
+      case 'fx_bell': {
+        this.ringSchoolBell();
+        break;
+      }
+      case 'fx_whistle': {
+        this.sound.playWhistle();
+        setTimeout(() => this.sound.playGoalFanfare(), 350);
+        break;
+      }
+      case 'fx_all_sfx': {
+        this.sound.playSchoolBell();
+        setTimeout(() => this.sound.playGoalkeeperSave(true), 450);
+        setTimeout(() => this.sound.playGoalFanfare(), 1000);
+        break;
+      }
+      case 'tp_nicho_corredor': {
+        this.teleportTo(-46.8, 0.4);
+        this.yaw = Math.PI / 2;
+        this.pit = -0.04;
+        this.updateCamera();
+        break;
+      }
+      case 'tp_fundos_salas': {
+        this.teleportTo(-62.4, 0.4);
+        this.yaw = -Math.PI / 2;
+        this.pit = -0.04;
+        this.updateCamera();
+        break;
+      }
+      case 'tp_coordenacao': {
+        this.teleportTo(-51.2, 6.4);
+        this.yaw = Math.PI / 2;
+        this.pit = -0.05;
+        this.updateCamera();
+        break;
+      }
+      case 'add_points_50': {
+        this.addScore(50);
+        this.sound.playChime();
+        this.emitHud();
+        this.callbacks.onToast('+50 pontos adicionados para testes!');
+        break;
+      }
+      case 'collect_all_seeds': {
+        this.world.goldenSeeds.forEach((sd) => {
+          sd.collected = true;
+          sd.mesh.visible = false;
+          this.collectedSeedIds.add(sd.id);
+        });
+        this.addScore(30);
+        this.sound.playChime();
+        this.emitHud();
+        this.callbacks.onToast('Todas as 6 sementes douradas coletadas no teste!');
+        break;
+      }
+      case 'grant_spray': {
+        this.grantLocalSpray(true);
+        break;
+      }
+    }
   }
 
   public setVerticalMove(dir: -1 | 0 | 1) {
@@ -3617,8 +4766,8 @@ export class HortaEngine {
       oldMat.map?.dispose();
       oldMat.dispose();
     }
-    t.tag = createTextSprite(nome, 'rgba(255,255,255,0.92)', 2.4);
-    t.tag.position.set(0, 2.1, 0);
+    t.tag = createTextSprite(nome, 'rgba(255,255,255,0.92)', 1.75);
+    t.tag.position.set(0, 1.72, 0);
     t.grp.add(t.tag);
     if (save) {
       this.adoptions[String(index)] = nome;
@@ -3642,6 +4791,17 @@ export class HortaEngine {
     }
   }
 
+  public setExhibitionImage(id: string, dataUrl: string | null) {
+    this.world.updateExhibitionImage(id, dataUrl);
+  }
+
+  public syncExhibitionImages(images: Record<string, string>) {
+    this.world.exhibitionBoards.forEach((eb) => {
+      const url = images[eb.id];
+      this.world.updateExhibitionImage(eb.id, url ? url : null);
+    });
+  }
+
   public teleportTo(x: number, z: number) {
     this.eye.set(x, 1.7, z);
     this.mode = 'e';
@@ -3660,6 +4820,8 @@ export class HortaEngine {
     this.adminFly = false;
     this.adminNoclip = false;
     this.adminSpeed = 1;
+    this.adminSuperJump = false;
+    this.adminInvisible = false;
     this.eye.set(14.5, 1.7, 57.5);
     this.yaw = -Math.PI / 2;
     this.pit = -0.04;
@@ -3723,7 +4885,12 @@ export class HortaEngine {
     this.sprayGeo.dispose();
     this.dropGeo.dispose();
     this.dropMat.dispose();
-    this.envRT?.dispose();
+    this.sparkGeo.dispose();
+    this.sparkMats.forEach((m) => m.dispose());
+    this.sparks = [];
+    this.saveRingGeo.dispose();
+    this.saveRings.forEach((r) => r.mat.dispose());
+    this.saveRings = [];
     this.renderer.dispose();
     if (cv.parentElement === this.container) {
       this.container.removeChild(cv);
