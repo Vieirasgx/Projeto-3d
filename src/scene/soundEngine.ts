@@ -1,4 +1,4 @@
-import { SoundTrackId } from './data';
+import { KickType, SoundTrackId } from './data';
 
 /**
  * Procedural Web Audio synthesizer for ambient school soundtracks and rich SFX.
@@ -216,10 +216,20 @@ export class SoundEngine {
     this.playTone(120, 0.07, 'square', 0.08, this.sfxGain, 0.07);
   }
 
-  public playKick() {
+  public playKick(kind: KickType = 'forte') {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(160, 0.12, 'sine', 0.35, this.sfxGain, 0, 52);
+    if (kind === 'fraco') {
+      this.playTone(195, 0.085, 'sine', 0.22, this.sfxGain, 0, 78);
+      return;
+    }
+    if (kind === 'cavadinha') {
+      this.playTone(145, 0.09, 'sine', 0.24, this.sfxGain, 0, 88);
+      this.playTone(255, 0.14, 'triangle', 0.19, this.sfxGain, 0.015, 480);
+      return;
+    }
+    this.playTone(150, 0.15, 'sine', 0.44, this.sfxGain, 0, 44);
+    this.playTone(230, 0.08, 'triangle', 0.18, this.sfxGain, 0, 92);
   }
 
   public playSparkCharge() {

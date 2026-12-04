@@ -13,6 +13,7 @@ import {
   FootballTeam,
   GOLDEN_SEEDS,
   GoalCelebrationType,
+  KickType,
   MISSIONS_LIST,
   MissionId,
   MultiplayerPlayer,
@@ -57,11 +58,17 @@ export interface EngineHudState {
   sprayDensity: 1 | 2 | 3;
   sprayContinuous: boolean;
   sprayCount: number;
+  canUndoSpray: boolean;
   photoMode: boolean;
   isReacting: boolean;
   nearbySpaceId: string | null;
   activeCourt: 0 | 1 | null;
   nearbyBallDist: number | null;
+  sureGoalReady: boolean;
+  ownGoalAimed: boolean;
+  pointerLocked: boolean;
+  pointerLockAuto: boolean;
+  mouseSensitivity: number;
   isSitting: boolean;
   seedsCollected: number;
   totalSeeds: number;
@@ -273,7 +280,10 @@ const TEMP_QUAT = new THREE.Quaternion();
 const TEMP_POS = new THREE.Vector3();
 const TEMP_SCALE = new THREE.Vector3();
 const TEMP_MAT4 = new THREE.Matrix4();
-const MAX_SPRAY_DECALS = 350;
+const TEMP_NORMAL_MAT = new THREE.Matrix3();
+const TEMP_HIT_NORMAL = new THREE.Vector3();
+const TEMP_TANGENT = new THREE.Vector3();
+const MAX_SPRAY_DECALS = 550;
 
 function clamp(v: number, a: number, b: number): number {
   return Math.max(a, Math.min(b, v));
@@ -413,14 +423,26 @@ export class HortaEngine {
   private gkLastSaveAt = 0;
   private gkCooldownUntil = 0;
 
-  // Pointer tracking
+  // Pointer tracking & Pointer Lock
   private pointers = new Map<number, [number, number]>();
   private pinchMid: [number, number] | null = null;
   private pinchDist = 0;
   private downPos: [number, number, number] | null = null;
   private paintingPointerId: number | null = null;
+  private pointerLocked = false;
+  private pointerLockAuto = true;
+  private mouseSensitivity = 1.0;
+  private isLockedPainting = false;
+  private lockedSprayForceErase = false;
+  private mobileSprayHold = false;
+  private hoverNdcX = 0;
+  private hoverNdcY = 0;
+  private hasHoverNdc = false;
   private lastSprayEmitAt = 0;
   private lastSpraySfxAt = 0;
+  private lastSprayFailToastAt = 0;
+  private lastSprayPoint: THREE.Vector3 | null = null;
+  private sprayPreviewAccum = 0;
   private raycaster = new THREE.Raycaster();
 
   // Simulation & Game state
@@ -430,6 +452,8 @@ export class HortaEngine {
   private gateCutsceneT = 0;
   private isSitting = false;
   private nearbyBallDist: number | null = null;
+  private sureGoalReady = false;
+  private ownGoalAimed = false;
   private collectedSeedIds = new Set<string>();
   private lastPodiumSig = '';
   private rainOn = false;
@@ -474,7 +498,7 @@ export class HortaEngine {
   private sprayColor = SPRAY_COLORS[0].hex;
   private spraySize = 0.24;
   private sprayDensity: 1 | 2 | 3 = 2;
-  private sprayContinuous = false;
+  private sprayContinuous = true;
   private sprayStrokesData: Array<{
     id?: string;
     x: number;
@@ -485,11 +509,18 @@ export class HortaEngine {
     nz: number;
     color: string;
     size: number;
+    localBatchId?: number;
   }> = [];
   private sprayDecalIds = new Set<string>();
+  private localSprayBatchSeq = 0;
+  private activeSprayBatchId: number | null = null;
+  private localSprayUndoIds: number[] = [];
   private sprayGeo = new THREE.PlaneGeometry(1, 1);
   private sprayMat: THREE.MeshLambertMaterial;
   private sprayInstancedMesh: THREE.InstancedMesh;
+  private sprayPreviewGroup: THREE.Group;
+  private sprayPreviewOuterMat: THREE.MeshBasicMaterial;
+  private sprayPreviewInnerMat: THREE.MeshBasicMaterial;
 
   // Multiplayer avatars
   private remoteAvatars = new Map<string, AvatarRig>();
@@ -514,6 +545,10 @@ export class HortaEngine {
   private onPointerMoveBound: (e: PointerEvent) => void;
   private onPointerUpBound: (e: PointerEvent) => void;
   private onPointerCancelBound: (e: PointerEvent) => void;
+  private onMouseMoveBound: (e: MouseEvent) => void;
+  private onMouseUpBound: (e: MouseEvent) => void;
+  private onPointerLockChangeBound: () => void;
+  private onPointerLockErrorBound: () => void;
   private onWheelBound: (e: WheelEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
   private onContextLostBound: (e: Event) => void;
@@ -529,6 +564,14 @@ export class HortaEngine {
       const savedQ = localStorage.getItem('horta_quality');
       if (savedQ === 'auto' || savedQ === 'leve' || savedQ === 'alto') {
         this.qualityMode = savedQ;
+      }
+      const savedSens = Number(localStorage.getItem('horta_mouse_sens'));
+      if (Number.isFinite(savedSens) && savedSens >= 0.25 && savedSens <= 2.5) {
+        this.mouseSensitivity = savedSens;
+      }
+      const savedLock = localStorage.getItem('horta_pointer_lock');
+      if (savedLock === '0') {
+        this.pointerLockAuto = false;
       }
     } catch {
       this.qualityMode = 'auto';
@@ -584,6 +627,40 @@ export class HortaEngine {
     this.sprayInstancedMesh.frustumCulled = false;
     this.world.scene.add(this.sprayInstancedMesh);
 
+    // 3D surface preview reticle for Spray Paint / Eraser
+    this.sprayPreviewGroup = new THREE.Group();
+    this.sprayPreviewGroup.visible = false;
+    this.sprayPreviewOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+    });
+    this.sprayPreviewInnerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(this.sprayColor),
+      transparent: true,
+      opacity: 0.35,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    });
+    const outerRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.84, 1.0, 28),
+      this.sprayPreviewOuterMat
+    );
+    const innerDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.84, 24),
+      this.sprayPreviewInnerMat
+    );
+    this.sprayPreviewGroup.add(innerDisc, outerRing);
+    this.world.scene.add(this.sprayPreviewGroup);
+
     this.applyQualitySettings();
     this.loadSavedState();
     this.setupProximityActions();
@@ -615,6 +692,11 @@ export class HortaEngine {
       this.keys = {};
       this.pointers.clear();
       this.paintingPointerId = null;
+      this.isLockedPainting = false;
+      this.lockedSprayForceErase = false;
+      this.mobileSprayHold = false;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
       this.pinchMid = null;
       this.pinchDist = 0;
       this.jx = 0;
@@ -633,9 +715,38 @@ export class HortaEngine {
       this.pointers.delete(e.pointerId);
       if (this.paintingPointerId === e.pointerId) {
         this.paintingPointerId = null;
+        this.activeSprayBatchId = null;
+        this.lastSprayPoint = null;
       }
       this.pinchMid = null;
       this.pinchDist = 0;
+    };
+    this.onMouseMoveBound = (e) => this.handleDocumentMouseMove(e);
+    this.onMouseUpBound = () => {
+      if (this.isLockedPainting) {
+        this.isLockedPainting = false;
+        this.lockedSprayForceErase = false;
+        this.activeSprayBatchId = null;
+        this.lastSprayPoint = null;
+      }
+    };
+    this.onPointerLockChangeBound = () => {
+      const locked = document.pointerLockElement === this.renderer.domElement;
+      this.pointerLocked = locked;
+      this.pointers.clear();
+      this.paintingPointerId = null;
+      this.downPos = null;
+      if (!locked) {
+        this.isLockedPainting = false;
+        this.lockedSprayForceErase = false;
+        this.activeSprayBatchId = null;
+        this.lastSprayPoint = null;
+      }
+      this.emitHud();
+    };
+    this.onPointerLockErrorBound = () => {
+      this.pointerLocked = false;
+      this.emitHud();
     };
     this.onWheelBound = (e) => {
       e.preventDefault();
@@ -663,6 +774,10 @@ export class HortaEngine {
     window.addEventListener('blur', this.onWindowBlurBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
+    document.addEventListener('mousemove', this.onMouseMoveBound);
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    document.addEventListener('pointerlockerror', this.onPointerLockErrorBound);
     cv.addEventListener('contextmenu', this.onContextMenuBound);
     cv.addEventListener('pointerdown', this.onPointerDownBound);
     cv.addEventListener('pointermove', this.onPointerMoveBound);
@@ -1217,16 +1332,101 @@ export class HortaEngine {
     }
   }
 
-  private look(dx: number, dy: number) {
+  private look(dx: number, dy: number, fromPointerLock = false) {
+    const sens = this.mouseSensitivity;
     if (this.mode === 'o') {
-      this.th -= this.inv * dx * 0.008;
-      this.ph = clamp(this.ph - this.inv * dy * 0.008, 0.02, 1.75);
+      this.th -= this.inv * dx * 0.0072 * sens;
+      this.ph = clamp(this.ph - this.inv * dy * 0.0072 * sens, 0.02, 1.75);
     } else if (this.isThirdPersonCamActive()) {
-      this.photoYaw -= dx * 0.006;
-      this.photoPit = clamp(this.photoPit + dy * 0.006, -0.25, 1.15);
+      const k = (fromPointerLock ? 0.0028 : 0.0056) * sens;
+      this.photoYaw -= dx * k;
+      this.photoPit = clamp(this.photoPit + dy * k, -0.25, 1.15);
     } else {
-      this.yaw -= dx * 0.005;
-      this.pit = clamp(this.pit - dy * 0.005, -1.45, 1.45);
+      const k = (fromPointerLock ? 0.0022 : 0.0046) * sens;
+      this.yaw -= dx * k;
+      this.pit = clamp(this.pit - dy * k, -1.45, 1.45);
+    }
+  }
+
+  public setMouseSensitivity(value: number) {
+    this.mouseSensitivity = clamp(Math.round(value * 20) / 20, 0.25, 2.5);
+    try {
+      localStorage.setItem('horta_mouse_sens', String(this.mouseSensitivity));
+    } catch {
+      // Ignore
+    }
+    this.emitHud();
+  }
+
+  public setPointerLockAuto(enabled: boolean) {
+    this.pointerLockAuto = enabled;
+    try {
+      localStorage.setItem('horta_pointer_lock', enabled ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+    if (!enabled && this.pointerLocked) {
+      this.exitPointerLock();
+    }
+    this.emitHud();
+  }
+
+  public requestPointerLock() {
+    if (this.mode !== 'e' || this.phase !== 'play' || this.photoMode || this.goalShot) return;
+    const cv = this.renderer.domElement;
+    if (document.pointerLockElement === cv) return;
+    if (typeof cv.requestPointerLock !== 'function') return;
+    try {
+      const maybePromise = cv.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch(() => {
+          // Gracefully fall back to drag-to-look if sandboxed iframe denies lock
+        });
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  public exitPointerLock() {
+    try {
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // Ignore
+    }
+    if (this.pointerLocked) {
+      this.pointerLocked = false;
+      this.isLockedPainting = false;
+      this.lockedSprayForceErase = false;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
+      this.emitHud();
+    }
+  }
+
+  private handleDocumentMouseMove(e: MouseEvent) {
+    if (document.pointerLockElement === this.renderer.domElement) {
+      if (this.phase !== 'play' || this.goalShot) return;
+      // Ignore absurd browser pointer-lock warp spikes (>180px in one event)
+      if (Math.abs(e.movementX) > 180 || Math.abs(e.movementY) > 180) return;
+      const dx = clamp(e.movementX, -120, 120);
+      const dy = clamp(e.movementY, -120, 120);
+      if (dx === 0 && dy === 0) return;
+      this.look(dx, dy, true);
+      this.updateCamera();
+      return;
+    }
+
+    // Track unlocked mouse hover coords for 3D spray aim preview ring
+    if (this.sprayActive && this.hasSpray && this.mode === 'e' && this.phase === 'play') {
+      const r = this.renderer.domElement.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        this.hoverNdcX = ((e.clientX - r.left) / r.width) * 2 - 1;
+        this.hoverNdcY = -(((e.clientY - r.top) / r.height) * 2 - 1);
+        this.hasHoverNdc = true;
+      }
     }
   }
 
@@ -1283,7 +1483,18 @@ export class HortaEngine {
       this.triggerContextAction();
     }
     if ((e.key === 'f' || e.key === 'F' || e.code === 'KeyF') && this.mode === 'e' && this.phase === 'play') {
-      this.kickNearestBall();
+      this.kickNearestBall('forte');
+    }
+    if ((e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ') && this.mode === 'e' && this.phase === 'play') {
+      if ((e.ctrlKey || e.metaKey) && this.sprayActive && this.hasSpray) {
+        e.preventDefault();
+        this.undoLastSprayStroke();
+      } else {
+        this.kickNearestBall('fraco');
+      }
+    }
+    if ((e.key === 'v' || e.key === 'V' || e.code === 'KeyV') && this.mode === 'e' && this.phase === 'play') {
+      this.kickNearestBall('cavadinha');
     }
     if (
       this.mode === 'e' &&
@@ -1321,6 +1532,55 @@ export class HortaEngine {
     ) {
       document.activeElement.blur();
     }
+
+    // Active Pointer Lock controls: turn freely without holding button, click to act/spray/kick
+    if (document.pointerLockElement === this.renderer.domElement) {
+      if (this.phase === 'play' && this.mode === 'e') {
+        if (this.sprayActive && this.hasSpray) {
+          const forceErase = e.button === 2;
+          if (e.button === 0 || forceErase) {
+            this.beginLocalSprayBatch();
+            const ok = this.trySprayAtNdc(0, 0, true, forceErase);
+            if (!ok && e.button === 0) {
+              this.notifySprayMiss();
+            }
+            if (this.sprayContinuous) {
+              this.isLockedPainting = true;
+              this.lockedSprayForceErase = forceErase;
+              this.lastSprayEmitAt = performance.now();
+            } else {
+              this.activeSprayBatchId = null;
+              this.lastSprayPoint = null;
+            }
+          }
+          return;
+        }
+        if (e.button === 0) {
+          if (this.nearbyBallDist !== null) {
+            this.kickNearestBall('forte');
+          } else if (!this.pickAtNdc(0, 0) && this.currentContextAction) {
+            this.triggerContextAction();
+          }
+        } else if (e.button === 2 && this.nearbyBallDist !== null) {
+          this.kickNearestBall('cavadinha');
+        }
+      }
+      return;
+    }
+
+    // Desktop first-person: auto-lock pointer on left-click so player can look without holding button
+    if (
+      e.pointerType === 'mouse' &&
+      e.button === 0 &&
+      !e.shiftKey &&
+      this.pointerLockAuto &&
+      this.phase === 'play' &&
+      this.mode === 'e' &&
+      !this.photoMode
+    ) {
+      this.requestPointerLock();
+    }
+
     try {
       this.renderer.domElement.setPointerCapture(e.pointerId);
     } catch {
@@ -1339,16 +1599,23 @@ export class HortaEngine {
       this.sprayContinuous &&
       this.pointers.size === 1 &&
       (e.buttons & 2) === 0 &&
-      !e.shiftKey
+      !e.shiftKey &&
+      !(e.pointerType === 'mouse' && this.pointerLockAuto)
     ) {
-      if (this.trySprayAt(e.clientX, e.clientY)) {
+      this.beginLocalSprayBatch();
+      if (this.trySprayAt(e.clientX, e.clientY, true)) {
         this.paintingPointerId = e.pointerId;
+        this.lastSprayEmitAt = performance.now();
+      } else {
+        this.activeSprayBatchId = null;
+        this.lastSprayPoint = null;
       }
     }
   }
 
   private handlePointerMove(e: PointerEvent) {
     if (this.phase === 'tour' || this.phase === 'gate' || this.goalShot) return;
+    if (document.pointerLockElement === this.renderer.domElement) return;
     if (!this.pointers.has(e.pointerId)) return;
     const o = this.pointers.get(e.pointerId)!;
     const dx = e.clientX - o[0];
@@ -1357,9 +1624,9 @@ export class HortaEngine {
 
     if (this.paintingPointerId === e.pointerId && this.pointers.size === 1) {
       const now = performance.now();
-      if (now - this.lastSprayEmitAt >= 55) {
+      if (now - this.lastSprayEmitAt >= 42) {
         this.lastSprayEmitAt = now;
-        this.trySprayAt(e.clientX, e.clientY);
+        this.trySprayAt(e.clientX, e.clientY, false);
       }
       return;
     }
@@ -1368,7 +1635,7 @@ export class HortaEngine {
       if ((e.buttons & 2) !== 0 || e.shiftKey) {
         this.pan(dx, dy);
       } else {
-        this.look(dx, dy);
+        this.look(dx, dy, false);
       }
     } else if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
@@ -1385,12 +1652,21 @@ export class HortaEngine {
   }
 
   private handlePointerUp(e: PointerEvent) {
+    if (this.isLockedPainting) {
+      this.isLockedPainting = false;
+      this.lockedSprayForceErase = false;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
+    }
     const wasPainting = this.paintingPointerId === e.pointerId;
     if (wasPainting) {
       this.paintingPointerId = null;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
     }
     const isCleanTap =
       !wasPainting &&
+      document.pointerLockElement !== this.renderer.domElement &&
       this.downPos &&
       this.pointers.size === 1 &&
       Math.hypot(e.clientX - this.downPos[0], e.clientY - this.downPos[1]) < 8 &&
@@ -1398,9 +1674,15 @@ export class HortaEngine {
 
     if (isCleanTap && this.phase === 'play') {
       if (this.mode === 'e' && this.sprayActive && this.hasSpray) {
-        const painted = this.trySprayAt(e.clientX, e.clientY);
+        this.beginLocalSprayBatch();
+        const painted = this.trySprayAt(e.clientX, e.clientY, true);
+        this.activeSprayBatchId = null;
+        this.lastSprayPoint = null;
         if (!painted) {
-          this.pickAt(e);
+          const picked = this.pickAt(e);
+          if (!picked) {
+            this.notifySprayMiss();
+          }
         }
       } else {
         this.pickAt(e);
@@ -1415,22 +1697,29 @@ export class HortaEngine {
   public tapAtScreenPoint(clientX: number, clientY: number) {
     if (this.phase !== 'play') return;
     if (this.mode === 'e' && this.sprayActive && this.hasSpray) {
-      const painted = this.trySprayAt(clientX, clientY);
+      this.beginLocalSprayBatch();
+      const painted = this.trySprayAt(clientX, clientY, true);
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
       if (painted) return;
     }
     this.pickAtCoords(clientX, clientY);
   }
 
-  private pickAt(e: PointerEvent) {
-    this.pickAtCoords(e.clientX, e.clientY);
+  private pickAt(e: PointerEvent): boolean {
+    return this.pickAtCoords(e.clientX, e.clientY);
   }
 
-  private pickAtCoords(clientX: number, clientY: number) {
+  private pickAtCoords(clientX: number, clientY: number): boolean {
     const r = this.renderer.domElement.getBoundingClientRect();
-    TEMP_NDC.set(
+    return this.pickAtNdc(
       ((clientX - r.left) / r.width) * 2 - 1,
       -(((clientY - r.top) / r.height) * 2 - 1)
     );
+  }
+
+  private pickAtNdc(ndcX: number, ndcY: number): boolean {
+    TEMP_NDC.set(ndcX, ndcY);
     this.raycaster.setFromCamera(TEMP_NDC, this.camera);
 
     const isExplore = this.mode === 'e';
@@ -1448,45 +1737,45 @@ export class HortaEngine {
         if (can) {
           if (!isNear(can.x, can.z, 4.4)) {
             warnTooFar('Chegue perto da lata de spray para pegar!');
-            return;
+            return true;
           }
           this.pickupSprayCan(can);
-          return;
+          return true;
         }
       }
       if (ud.schoolBell) {
         if (!isNear(this.world.bellPos.x, this.world.bellPos.z, 4.6)) {
           warnTooFar('Chegue perto do sino para tocar!');
-          return;
+          return true;
         }
         this.ringSchoolBell();
-        return;
+        return true;
       }
       if (ud.chalkboard !== undefined) {
         const cb = this.world.chalkboards[Number(ud.chalkboard)];
         if (cb && !isNear(cb.x, cb.z, 5.2)) {
           warnTooFar('Entre na sala e chegue perto da lousa!');
-          return;
+          return true;
         }
         this.sound.playChime();
         this.callbacks.onOpenChalkboard();
-        return;
+        return true;
       }
       if (ud.exhibitionId) {
         const eb = this.world.exhibitionBoards.find((b) => b.id === String(ud.exhibitionId));
         if (eb && !isNear(eb.x, eb.z, 4.8)) {
           warnTooFar('Chegue perto do painel para ver o projeto!');
-          return;
+          return true;
         }
         this.sound.playChime();
         this.completeMission('escola');
         this.callbacks.onOpenExhibition(String(ud.exhibitionId));
-        return;
+        return true;
       }
       if (ud.compost) {
         if (!isNear(this.world.compostPos.x, this.world.compostPos.z, 4.6)) {
           warnTooFar('Chegue perto da composteira para usar!');
-          return;
+          return true;
         }
         this.sound.playChime();
         if (this.callbacks.onOpenCompostChallenge) {
@@ -1494,28 +1783,28 @@ export class HortaEngine {
         } else {
           this.useCompost();
         }
-        return;
+        return true;
       }
       if (ud.tire !== undefined) {
         const t = this.world.tires[Number(ud.tire)];
         if (t && !isNear(t.grp.position.x, t.grp.position.z, 4.6)) {
           warnTooFar('Chegue perto do pneu para adotar ou ver a planta!');
-          return;
+          return true;
         }
         this.sound.playChime();
         this.completeMission('escola');
         this.callbacks.onOpenTire(Number(ud.tire));
-        return;
+        return true;
       }
       if (ud.lockedDoor !== undefined) {
         const ld = this.world.lockedDoors[Number(ud.lockedDoor)];
         if (ld && !isNear(ld.x, ld.z, 4.4)) {
           warnTooFar('Chegue perto da porta para verificar!');
-          return;
+          return true;
         }
         this.sound.playLocked();
         this.callbacks.onToast('Esta sala está trancada.');
-        return;
+        return true;
       }
     }
 
@@ -1529,16 +1818,18 @@ export class HortaEngine {
       if (obj && obj.userData.door) {
         if (!isExplore) {
           this.callbacks.onToast('Use "Portas" abaixo ou entre no modo Andar perto da porta.');
-          return;
+          return true;
         }
         const doorCenter = doorHit.point;
         if (Math.hypot(doorCenter.x - this.eye.x, doorCenter.z - this.eye.z) > 4.3) {
           warnTooFar('Chegue perto da porta ou portão para abrir!');
-          return;
+          return true;
         }
         this.toggleDoorGroup((obj.userData.door as { grp: DoorGroup }).grp);
+        return true;
       }
     }
+    return false;
   }
 
   private kickBall(
@@ -1548,7 +1839,8 @@ export class HortaEngine {
     dz: number,
     sp: number,
     broadcast = true,
-    loft = 0
+    loft = 0,
+    soundKind: KickType = 'forte'
   ) {
     const l = Math.hypot(dx, dz) || 1;
     const mult = this.ballGravity === 'turbo' ? 1.65 : this.ballGravity === 'lua' ? 1.2 : 1.0;
@@ -1557,7 +1849,7 @@ export class HortaEngine {
     if (loft > 0) {
       bl.vy = Math.max(bl.vy, loft * (this.ballGravity === 'lua' ? 1.25 : 1.0));
     }
-    this.sound.playKick();
+    this.sound.playKick(soundKind);
     if (broadcast) {
       this.callbacks.onRequestBallKick?.(ballIndex, bl.x, bl.z, bl.vx, bl.vz);
     }
@@ -1611,23 +1903,23 @@ export class HortaEngine {
     dirX: number;
     dirZ: number;
   } | null {
-    // Exige bola próxima ao chão e jogador na zona específica de finalização perto da área do gol
-    if (b.y > 0.85) return null;
+    // Exige bola jogável (até 1.35m) e jogador na zona de finalização perto da área do gol
+    if (b.y > 1.35) return null;
     const l = Math.hypot(dx, dz) || 1;
     const ndx = dx / l;
     const ndz = dz / l;
 
     if (ballIdx === 0) {
-      // Quadra Coberta: zona específica de finalização entre 1.1m e 7.8m da linha do gol e alinhada à área
+      // Quadra Coberta: zona de finalização dentro/borda da área (0.35m a 10.6m da linha do gol)
       if (
-        ndx <= -0.58 &&
-        b.x >= -24.1 &&
-        b.x <= -17.3 &&
-        Math.abs(b.z - -32) <= 3.6
+        ndx <= -0.42 &&
+        b.x >= -24.85 &&
+        b.x <= -14.8 &&
+        Math.abs(b.z - -32) <= 4.8
       ) {
         const t = (-25.15 - b.x) / ndx;
         const zHit = b.z + ndz * t;
-        if (t >= 1.1 && t <= 7.8 && Math.abs(zHit - -32) <= 1.65) {
+        if (t >= 0.35 && t <= 10.6 && Math.abs(zHit - -32) <= 2.02) {
           return {
             scoringTeam: 'amarelo',
             goalX: -25.15,
@@ -1638,14 +1930,14 @@ export class HortaEngine {
         }
       }
       if (
-        ndx >= 0.58 &&
-        b.x <= 12.1 &&
-        b.x >= 5.3 &&
-        Math.abs(b.z - -32) <= 3.6
+        ndx >= 0.42 &&
+        b.x <= 12.85 &&
+        b.x >= 2.8 &&
+        Math.abs(b.z - -32) <= 4.8
       ) {
         const t = (13.15 - b.x) / ndx;
         const zHit = b.z + ndz * t;
-        if (t >= 1.1 && t <= 7.8 && Math.abs(zHit - -32) <= 1.65) {
+        if (t >= 0.35 && t <= 10.6 && Math.abs(zHit - -32) <= 2.02) {
           return {
             scoringTeam: 'verde',
             goalX: 13.15,
@@ -1656,16 +1948,16 @@ export class HortaEngine {
         }
       }
     } else if (ballIdx === 1) {
-      // Mini Campo: zona específica de finalização entre 0.9m e 5.4m da linha do gol
+      // Mini Campo: zona de finalização (0.35m a 7.2m da linha do gol)
       if (
-        ndz <= -0.58 &&
-        b.z >= -41.2 &&
-        b.z <= -36.7 &&
-        Math.abs(b.x - -36.5) <= 2.4
+        ndz <= -0.42 &&
+        b.z >= -41.85 &&
+        b.z <= -35.0 &&
+        Math.abs(b.x - -36.5) <= 3.1
       ) {
         const t = (-42.15 - b.z) / ndz;
         const xHit = b.x + ndx * t;
-        if (t >= 0.9 && t <= 5.4 && Math.abs(xHit - -36.5) <= 0.92) {
+        if (t >= 0.35 && t <= 7.2 && Math.abs(xHit - -36.5) <= 1.18) {
           return {
             scoringTeam: 'amarelo',
             goalX: xHit,
@@ -1676,14 +1968,14 @@ export class HortaEngine {
         }
       }
       if (
-        ndz >= 0.58 &&
-        b.z <= -24.9 &&
-        b.z >= -29.4 &&
-        Math.abs(b.x - -36.5) <= 2.4
+        ndz >= 0.42 &&
+        b.z <= -24.25 &&
+        b.z >= -31.0 &&
+        Math.abs(b.x - -36.5) <= 3.1
       ) {
         const t = (-23.95 - b.z) / ndz;
         const xHit = b.x + ndx * t;
-        if (t >= 0.9 && t <= 5.4 && Math.abs(xHit - -36.5) <= 0.92) {
+        if (t >= 0.35 && t <= 7.2 && Math.abs(xHit - -36.5) <= 1.18) {
           return {
             scoringTeam: 'verde',
             goalX: xHit,
@@ -1883,21 +2175,23 @@ export class HortaEngine {
     });
   }
 
-  private kickBallAction(idx: number, b: BallData) {
+  private kickBallAction(idx: number, b: BallData, kickType: KickType = 'forte') {
     const dx = Math.sin(this.yaw);
     const dz = Math.cos(this.yaw);
-    const sureGoal = this.predictSureGoal(idx, b, dx, dz);
+    const sureGoal = kickType === 'forte' ? this.predictSureGoal(idx, b, dx, dz) : null;
 
     if (
       sureGoal &&
       sureGoal.scoringTeam === this.footballTeam &&
       !this.goalShot &&
       !this.photoMode &&
-      Date.now() - this.lastGoalAt > 2000
+      Date.now() - this.lastGoalAt > 1200
     ) {
       if (this.isSitting) this.standUp();
       this.reactionCamUntil = 0;
       this.sprayActive = false;
+      this.isLockedPainting = false;
+      this.mobileSprayHold = false;
       this.pointers.clear();
       this.paintingPointerId = null;
 
@@ -1950,28 +2244,40 @@ export class HortaEngine {
       return;
     }
 
-    const power =
+    const posMult =
       this.footballPosition === 'atacante'
-        ? 15.8
+        ? 1.12
         : this.footballPosition === 'goleiro'
-          ? 14.8
+          ? 1.06
           : this.footballPosition === 'zagueiro'
-            ? 13.4
-            : 11.8;
-    const loft =
-      this.footballPosition === 'atacante'
-        ? 4.2
-        : this.footballPosition === 'goleiro'
-          ? 3.8
-          : 2.9;
-    this.kickBall(idx, b, dx, dz, power, true, loft);
-    this.showLocalPose('kick', 'Chute!', false);
+            ? 0.98
+            : 0.94;
+
+    let power = 16.5 * posMult;
+    let loft = 3.1;
+    let label = 'Chute forte!';
+
+    if (kickType === 'fraco') {
+      power = 7.4 * posMult;
+      loft = 0.25;
+      label = 'Passe!';
+    } else if (kickType === 'cavadinha') {
+      power = 8.8 * posMult;
+      loft = 7.55;
+      label = 'Cavadinha!';
+      this.spawnSparks(b.x, Math.max(0.24, b.y), b.z, 10, dx * 0.4, dz * 0.4);
+    } else {
+      this.spawnSparks(b.x, Math.max(0.24, b.y), b.z, 12, dx, dz);
+    }
+
+    this.kickBall(idx, b, dx, dz, power, true, loft, kickType);
+    this.showLocalPose('kick', label, false);
   }
 
-  public kickNearestBall(): boolean {
-    if (this.mode !== 'e' || this.phase !== 'play') return false;
+  public kickNearestBall(kickType: KickType = 'forte'): boolean {
+    if (this.mode !== 'e' || this.phase !== 'play' || this.goalShot) return false;
     let bestIdx = -1;
-    let bestDist = 2.85;
+    let bestDist = 3.05;
     for (let i = 0; i < this.world.balls.length; i++) {
       const b = this.world.balls[i];
       const dd = Math.hypot(b.x - this.eye.x, b.z - this.eye.z);
@@ -1981,7 +2287,7 @@ export class HortaEngine {
       }
     }
     if (bestIdx === -1) return false;
-    this.kickBallAction(bestIdx, this.world.balls[bestIdx]);
+    this.kickBallAction(bestIdx, this.world.balls[bestIdx], kickType);
     return true;
   }
 
@@ -2626,17 +2932,16 @@ export class HortaEngine {
         );
 
         const crossedGoal =
+          rem <= Math.max(0.55, unstoppableSpeed * dt * 1.45) ||
           (gs.ballIdx === 0 &&
-            (gs.scoringTeam === 'amarelo' ? b.x <= -25.05 : b.x >= 13.05)) ||
+            (gs.scoringTeam === 'amarelo' ? b.x <= -24.95 : b.x >= 12.95)) ||
           (gs.ballIdx === 1 &&
-            (gs.scoringTeam === 'amarelo' ? b.z <= -42.05 : b.z >= -23.95)) ||
-          gs.stageTime >= 2.6;
+            (gs.scoringTeam === 'amarelo' ? b.z <= -41.95 : b.z >= -24.05)) ||
+          gs.stageTime >= 1.8;
 
         if (crossedGoal) {
-          if (gs.stageTime >= 2.6) {
-            b.x = gs.goalX;
-            b.z = gs.goalZ;
-          }
+          b.x = gs.goalX;
+          b.z = gs.goalZ;
           this.triggerGoalScore(gs.ballIdx, gs.scoringTeam, b, true);
           gs.stage = 'celebrate';
           gs.stageTime = 0;
@@ -2841,14 +3146,17 @@ export class HortaEngine {
           : 5.6;
     const balls = this.world.balls;
     let closestBallDist: number | null = null;
+    let closestBallIdx = -1;
     for (let ballIdx = 0; ballIdx < balls.length; ballIdx++) {
       const b = balls[ballIdx];
-      if (ex && !(this.goalShot && this.goalShot.ballIdx === ballIdx)) {
+      const isGoalShotBall = Boolean(this.goalShot && this.goalShot.ballIdx === ballIdx);
+      if (ex && !isGoalShotBall) {
         const dx = b.x - this.eye.x;
         const dz = b.z - this.eye.z;
         const dd = Math.hypot(dx, dz);
-        if (dd < 2.6 && (closestBallDist === null || dd < closestBallDist)) {
+        if (dd < 3.05 && (closestBallDist === null || dd < closestBallDist)) {
           closestBallDist = dd;
+          closestBallIdx = ballIdx;
         }
         if (dd < touchRadius && dd > 0.001) {
           const preSpeed = Math.hypot(b.vx, b.vz);
@@ -2865,7 +3173,8 @@ export class HortaEngine {
             kickDz,
             touchPower,
             true,
-            this.footballPosition === 'goleiro' ? (gkDiving ? 3.2 : 2.5) : 1.1
+            this.footballPosition === 'goleiro' ? (gkDiving ? 3.2 : 2.5) : 0.35,
+            this.footballPosition === 'goleiro' ? 'forte' : 'fraco'
           );
           if (this.footballPosition === 'goleiro') {
             this.triggerGoalkeeperSaveEffects(ballIdx, b, preSpeed, preY, kickDx, kickDz, gkDiving);
@@ -2888,16 +3197,12 @@ export class HortaEngine {
       }
       const q = b.b;
 
-      if (
-        ex &&
-        now - this.lastGoalAt > 2000 &&
-        !(this.goalShot && this.goalShot.ballIdx === ballIdx)
-      ) {
+      if (ex && now - this.lastGoalAt > 1200 && !isGoalShotBall) {
         let scoringTeam: FootballTeam | null = null;
-        if (ballIdx === 0 && Math.abs(b.z - -32) < 2.2 && b.y < 2.25) {
+        if (ballIdx === 0 && Math.abs(b.z - -32) < 2.25 && b.y < 2.45) {
           if (b.x <= -25.05) scoringTeam = 'amarelo';
           else if (b.x >= 13.05) scoringTeam = 'verde';
-        } else if (ballIdx === 1 && Math.abs(b.x - -36.5) < 1.32 && b.y < 1.82) {
+        } else if (ballIdx === 1 && Math.abs(b.x - -36.5) < 1.35 && b.y < 1.95) {
           if (b.z <= -42.05) scoringTeam = 'amarelo';
           else if (b.z >= -23.95) scoringTeam = 'verde';
         }
@@ -2906,25 +3211,29 @@ export class HortaEngine {
         }
       }
 
-      if (b.x < q[0]) {
-        b.x = q[0];
-        b.vx = Math.abs(b.vx) * 0.65;
+      if (!isGoalShotBall) {
+        if (b.x < q[0]) {
+          b.x = q[0];
+          b.vx = Math.abs(b.vx) * 0.65;
+        }
+        if (b.x > q[1]) {
+          b.x = q[1];
+          b.vx = -Math.abs(b.vx) * 0.65;
+        }
+        if (b.z < q[2]) {
+          b.z = q[2];
+          b.vz = Math.abs(b.vz) * 0.65;
+        }
+        if (b.z > q[3]) {
+          b.z = q[3];
+          b.vz = -Math.abs(b.vz) * 0.65;
+        }
+        // Lighter horizontal air drag so chip shots (cavadinha) float over the goalkeeper
+        const effectiveFriction = b.y > 0.65 ? Math.max(frictionRate, 0.72) : frictionRate;
+        const friction = Math.pow(effectiveFriction, dt);
+        b.vx *= friction;
+        b.vz *= friction;
       }
-      if (b.x > q[1]) {
-        b.x = q[1];
-        b.vx = -Math.abs(b.vx) * 0.65;
-      }
-      if (b.z < q[2]) {
-        b.z = q[2];
-        b.vz = Math.abs(b.vz) * 0.65;
-      }
-      if (b.z > q[3]) {
-        b.z = q[3];
-        b.vz = -Math.abs(b.vz) * 0.65;
-      }
-      const friction = Math.pow(frictionRate, dt);
-      b.vx *= friction;
-      b.vz *= friction;
       b.g.position.set(b.x, b.y, b.z);
       b.g.rotation.x += b.vz * dt * 4;
       b.g.rotation.z -= b.vx * dt * 4;
@@ -2934,8 +3243,54 @@ export class HortaEngine {
         this.ballActions[ballIdx].z = b.z;
       }
     }
-    const ballNearbyChanged = (closestBallDist !== null) !== (this.nearbyBallDist !== null);
+    let nextSureGoalReady = false;
+    let nextOwnGoalAimed = false;
+    if (ex && closestBallIdx !== -1 && !this.goalShot && !this.photoMode) {
+      const pred = this.predictSureGoal(
+        closestBallIdx,
+        balls[closestBallIdx],
+        Math.sin(this.yaw),
+        Math.cos(this.yaw)
+      );
+      if (pred) {
+        if (pred.scoringTeam === this.footballTeam) {
+          nextSureGoalReady = true;
+        } else {
+          nextOwnGoalAimed = true;
+        }
+      }
+    }
+    const ballNearbyChanged =
+      (closestBallDist !== null) !== (this.nearbyBallDist !== null) ||
+      nextSureGoalReady !== this.sureGoalReady ||
+      nextOwnGoalAimed !== this.ownGoalAimed;
     this.nearbyBallDist = closestBallDist;
+    this.sureGoalReady = nextSureGoalReady;
+    this.ownGoalAimed = nextOwnGoalAimed;
+
+    // Continuous center spray emission (Pointer Lock hold or Mobile Paint Hold button)
+    if (
+      (this.isLockedPainting || this.mobileSprayHold) &&
+      this.sprayActive &&
+      this.hasSpray &&
+      this.phase === 'play' &&
+      this.mode === 'e' &&
+      !this.goalShot &&
+      !this.photoMode
+    ) {
+      const pNow = performance.now();
+      if (pNow - this.lastSprayEmitAt >= 42) {
+        this.lastSprayEmitAt = pNow;
+        this.trySprayAtNdc(0, 0, false, this.isLockedPainting && this.lockedSprayForceErase);
+      }
+    }
+
+    // 3D Spray Wall Aim Preview Reticle (throttled ~30fps, zero GC)
+    this.sprayPreviewAccum += dt;
+    if (this.sprayPreviewAccum >= 0.032) {
+      this.sprayPreviewAccum = 0;
+      this.updateSprayPreview();
+    }
 
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const q = this.drops[i];
@@ -3194,6 +3549,7 @@ export class HortaEngine {
       sprayDensity: this.sprayDensity,
       sprayContinuous: this.sprayContinuous,
       sprayCount: this.sprayStrokesData.length,
+      canUndoSpray: this.localSprayUndoIds.length > 0,
       photoMode: this.photoMode,
       isReacting: this.photoMode
         ? Boolean(
@@ -3206,6 +3562,11 @@ export class HortaEngine {
       nearbySpaceId: this.nearbySpaceId,
       activeCourt: this.activeCourt,
       nearbyBallDist: this.nearbyBallDist,
+      sureGoalReady: this.sureGoalReady,
+      ownGoalAimed: this.ownGoalAimed,
+      pointerLocked: this.pointerLocked,
+      pointerLockAuto: this.pointerLockAuto,
+      mouseSensitivity: this.mouseSensitivity,
       isSitting: this.isSitting,
       seedsCollected: this.collectedSeedIds.size,
       totalSeeds: GOLDEN_SEEDS.length,
@@ -3628,12 +3989,94 @@ export class HortaEngine {
     this.emitHud();
   }
 
-  private trySprayAt(clientX: number, clientY: number): boolean {
-    const r = this.renderer.domElement.getBoundingClientRect();
-    TEMP_NDC.set(
-      ((clientX - r.left) / r.width) * 2 - 1,
-      -(((clientY - r.top) / r.height) * 2 - 1)
+  private beginLocalSprayBatch() {
+    this.localSprayBatchSeq += 1;
+    this.activeSprayBatchId = this.localSprayBatchSeq;
+    this.lastSprayPoint = null;
+  }
+
+  private notifySprayMiss() {
+    const now = performance.now();
+    if (now - this.lastSprayFailToastAt < 1800) return;
+    this.lastSprayFailToastAt = now;
+    this.callbacks.onToast('Mire mais perto de um muro ou parede vertical para pintar.');
+  }
+
+  private updateSprayPreview() {
+    if (
+      !this.sprayActive ||
+      !this.hasSpray ||
+      this.mode !== 'e' ||
+      this.phase !== 'play' ||
+      this.photoMode ||
+      this.goalShot
+    ) {
+      this.sprayPreviewGroup.visible = false;
+      return;
+    }
+
+    const useCenter = this.pointerLocked || !this.hasHoverNdc;
+    TEMP_NDC.set(useCenter ? 0 : this.hoverNdcX, useCenter ? 0 : this.hoverNdcY);
+    this.raycaster.setFromCamera(TEMP_NDC, this.camera);
+    const hit = this.raycaster.intersectObjects(this.world.paintables, false)[0];
+    if (!hit || !hit.face || hit.point.distanceTo(this.eye) > 9.5) {
+      this.sprayPreviewGroup.visible = false;
+      return;
+    }
+
+    TEMP_NORMAL_MAT.getNormalMatrix(hit.object.matrixWorld);
+    TEMP_HIT_NORMAL.copy(hit.face.normal).applyMatrix3(TEMP_NORMAL_MAT).normalize();
+    if (Math.abs(TEMP_HIT_NORMAL.y) > 0.48 || hit.point.y < 0.14) {
+      this.sprayPreviewGroup.visible = false;
+      return;
+    }
+
+    const isErase =
+      this.sprayMode === 'erase' || (this.isLockedPainting && this.lockedSprayForceErase);
+    const densityScale = this.sprayDensity === 1 ? 0.78 : this.sprayDensity === 3 ? 1.25 : 1.0;
+    const radius = isErase
+      ? Math.max(0.28, this.spraySize * 2.0)
+      : clamp(this.spraySize * densityScale, 0.09, 0.65);
+
+    this.sprayPreviewGroup.position.set(
+      hit.point.x + TEMP_HIT_NORMAL.x * 0.042,
+      hit.point.y + TEMP_HIT_NORMAL.y * 0.042,
+      hit.point.z + TEMP_HIT_NORMAL.z * 0.042
     );
+    TEMP_QUAT.setFromUnitVectors(SPRAY_NORMAL_REF, TEMP_HIT_NORMAL);
+    this.sprayPreviewGroup.quaternion.copy(TEMP_QUAT);
+    this.sprayPreviewGroup.scale.set(radius, radius, 1);
+
+    if (isErase) {
+      this.sprayPreviewOuterMat.color.set('#f59e0b');
+      this.sprayPreviewInnerMat.color.set('#fef3c7');
+      this.sprayPreviewInnerMat.opacity = 0.25;
+    } else {
+      this.sprayPreviewOuterMat.color.set(this.sprayColor === '#ffffff' ? '#1f2e18' : '#ffffff');
+      this.sprayPreviewInnerMat.color.set(this.sprayColor);
+      this.sprayPreviewInnerMat.opacity = 0.36;
+    }
+    this.sprayPreviewGroup.visible = true;
+  }
+
+  private trySprayAt(clientX: number, clientY: number, isInitial = false): boolean {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    return this.trySprayAtNdc(
+      ((clientX - r.left) / r.width) * 2 - 1,
+      -(((clientY - r.top) / r.height) * 2 - 1),
+      isInitial,
+      false
+    );
+  }
+
+  private trySprayAtNdc(
+    ndcX: number,
+    ndcY: number,
+    isInitial = false,
+    forceErase = false
+  ): boolean {
+    TEMP_NDC.set(ndcX, ndcY);
     this.raycaster.setFromCamera(TEMP_NDC, this.camera);
     const hit = this.raycaster.intersectObjects(this.world.paintables, false)[0];
     if (!hit || !hit.face) return false;
@@ -3641,17 +4084,33 @@ export class HortaEngine {
     const distToPlayer = hit.point.distanceTo(this.eye);
     if (distToPlayer > 9.5) return false;
 
-    const normalMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld);
-    const normal = hit.face.normal.clone().applyMatrix3(normalMat).normalize();
+    TEMP_NORMAL_MAT.getNormalMatrix(hit.object.matrixWorld);
+    TEMP_HIT_NORMAL.copy(hit.face.normal).applyMatrix3(TEMP_NORMAL_MAT).normalize();
 
     // Only allow vertical walls/surfaces above ground level (reject floors/roofs)
-    if (Math.abs(normal.y) > 0.45 || hit.point.y < 0.14) {
+    if (Math.abs(TEMP_HIT_NORMAL.y) > 0.48 || hit.point.y < 0.14) {
       return false;
     }
 
+    const effectiveMode = forceErase ? 'erase' : this.sprayMode;
+    const minSpacing =
+      effectiveMode === 'erase'
+        ? Math.max(0.08, this.spraySize * 0.42)
+        : Math.max(0.045, this.spraySize * 0.26);
+
+    if (!isInitial && this.lastSprayPoint && this.lastSprayPoint.distanceTo(hit.point) < minSpacing) {
+      return true;
+    }
+
+    if (!this.lastSprayPoint) {
+      this.lastSprayPoint = hit.point.clone();
+    } else {
+      this.lastSprayPoint.copy(hit.point);
+    }
+
     const now = performance.now();
-    if (this.sprayMode === 'erase') {
-      const radius = Math.max(0.28, this.spraySize * 2.1);
+    if (effectiveMode === 'erase') {
+      const radius = Math.max(0.28, this.spraySize * 2.0);
       const removed = this.eraseSprayNear(hit.point.x, hit.point.y, hit.point.z, radius);
       if (removed > 0) {
         if (now - this.lastSpraySfxAt > 120) {
@@ -3670,33 +4129,41 @@ export class HortaEngine {
     }
 
     const densityScale = this.sprayDensity === 1 ? 0.78 : this.sprayDensity === 3 ? 1.25 : 1.0;
-    const baseSize = clamp(this.spraySize * densityScale, 0.08, 0.65);
+    const baseSize = clamp(this.spraySize * densityScale, 0.09, 0.65);
+    const batchId = this.activeSprayBatchId ?? undefined;
+
+    if (batchId !== undefined && this.localSprayUndoIds[this.localSprayUndoIds.length - 1] !== batchId) {
+      this.localSprayUndoIds.push(batchId);
+      if (this.localSprayUndoIds.length > 30) {
+        this.localSprayUndoIds.shift();
+      }
+    }
 
     const emitStroke = (px: number, py: number, pz: number, sz: number) => {
       const stroke: Omit<SprayStroke, 'id'> = {
         x: +px.toFixed(3),
         y: +py.toFixed(3),
         z: +pz.toFixed(3),
-        nx: +normal.x.toFixed(3),
-        ny: +normal.y.toFixed(3),
-        nz: +normal.z.toFixed(3),
+        nx: +TEMP_HIT_NORMAL.x.toFixed(3),
+        ny: +TEMP_HIT_NORMAL.y.toFixed(3),
+        nz: +TEMP_HIT_NORMAL.z.toFixed(3),
         color: this.sprayColor,
         size: +sz.toFixed(3),
       };
-      this.addSprayDecal(stroke);
+      this.addSprayDecal({ ...stroke, localBatchId: batchId });
       this.callbacks.onRequestSprayPaint?.(stroke);
     };
 
     emitStroke(hit.point.x, hit.point.y, hit.point.z, baseSize);
 
     if (this.sprayDensity === 3) {
-      const tangent = new THREE.Vector3(-normal.z, 0, normal.x).normalize();
-      const spread = baseSize * 0.52;
+      TEMP_TANGENT.set(-TEMP_HIT_NORMAL.z, 0, TEMP_HIT_NORMAL.x).normalize();
+      const spread = baseSize * 0.44;
       emitStroke(
-        hit.point.x + tangent.x * spread,
-        hit.point.y + spread * 0.4,
-        hit.point.z + tangent.z * spread,
-        Math.max(0.09, baseSize * 0.65)
+        hit.point.x + TEMP_TANGENT.x * spread,
+        hit.point.y + spread * 0.34,
+        hit.point.z + TEMP_TANGENT.z * spread,
+        Math.max(0.09, baseSize * 0.68)
       );
     }
 
@@ -3708,6 +4175,57 @@ export class HortaEngine {
     this.completeMission('arte');
     this.emitHud();
     return true;
+  }
+
+  public setMobileSprayHold(active: boolean) {
+    if (!active) {
+      this.mobileSprayHold = false;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
+      return;
+    }
+    if (!this.hasSpray || !this.sprayActive || this.mode !== 'e' || this.phase !== 'play') return;
+    this.beginLocalSprayBatch();
+    const ok = this.trySprayAtNdc(0, 0, true, false);
+    if (!ok) {
+      this.notifySprayMiss();
+    }
+    if (this.sprayContinuous) {
+      this.mobileSprayHold = true;
+      this.lastSprayEmitAt = performance.now();
+    } else {
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
+    }
+  }
+
+  public undoLastSprayStroke(): boolean {
+    while (this.localSprayUndoIds.length > 0) {
+      const targetBatch = this.localSprayUndoIds.pop()!;
+      const removedStrokes: Array<{ x: number; y: number; z: number }> = [];
+      this.sprayStrokesData = this.sprayStrokesData.filter((s) => {
+        if (s.localBatchId === targetBatch) {
+          if (s.id) this.sprayDecalIds.delete(s.id);
+          removedStrokes.push({ x: s.x, y: s.y, z: s.z });
+          return false;
+        }
+        return true;
+      });
+      if (removedStrokes.length > 0) {
+        this.rebuildSprayInstances();
+        // Sync tiny precise erase points to server for multiplayer consistency
+        const step = Math.max(1, Math.floor(removedStrokes.length / 8));
+        for (let i = 0; i < removedStrokes.length; i += step) {
+          const pt = removedStrokes[i];
+          this.callbacks.onRequestSprayErase?.(pt.x, pt.y, pt.z, 0.14);
+        }
+        this.sound.playSpray();
+        this.emitHud();
+        return true;
+      }
+    }
+    this.emitHud();
+    return false;
   }
 
   private writeSprayInstanceAt(
@@ -3724,7 +4242,7 @@ export class HortaEngine {
     }
   ) {
     TEMP_VEC3.set(stroke.nx, stroke.ny, stroke.nz).normalize();
-    const offset = 0.025 + (slot % 24) * 0.0012;
+    const offset = 0.022 + (slot % 32) * 0.001;
     TEMP_POS.set(
       stroke.x + TEMP_VEC3.x * offset,
       stroke.y + TEMP_VEC3.y * offset,
@@ -3759,6 +4277,7 @@ export class HortaEngine {
     nz: number;
     color: string;
     size: number;
+    localBatchId?: number;
   }) {
     if (stroke.id) {
       if (this.sprayDecalIds.has(stroke.id)) return;
@@ -3814,6 +4333,9 @@ export class HortaEngine {
   public clearAllSprayDecals() {
     this.sprayStrokesData = [];
     this.sprayDecalIds.clear();
+    this.localSprayUndoIds = [];
+    this.activeSprayBatchId = null;
+    this.lastSprayPoint = null;
     this.sprayInstancedMesh.count = 0;
     this.sprayInstancedMesh.instanceMatrix.needsUpdate = true;
     this.emitHud();
@@ -3822,6 +4344,13 @@ export class HortaEngine {
   public setSprayActive(active: boolean) {
     if (!this.hasSpray) return;
     this.sprayActive = active;
+    if (!active) {
+      this.isLockedPainting = false;
+      this.mobileSprayHold = false;
+      this.activeSprayBatchId = null;
+      this.lastSprayPoint = null;
+      this.sprayPreviewGroup.visible = false;
+    }
     this.emitHud();
   }
 
@@ -3986,7 +4515,9 @@ export class HortaEngine {
     this.photoMode = enabled;
     this.reactionCamUntil = 0;
     if (enabled) {
+      this.exitPointerLock();
       this.sprayActive = false;
+      this.sprayPreviewGroup.visible = false;
       this.photoYaw = this.yaw + 0.36;
       this.photoPit = 0.22;
       this.photoDist = 4.2;
@@ -4461,7 +4992,9 @@ export class HortaEngine {
       this.pit = -0.04;
     }
     if (m === 'o') {
+      this.exitPointerLock();
       this.photoMode = false;
+      this.sprayPreviewGroup.visible = false;
     }
     this.mode = m;
     this.tourTween = null;
@@ -4568,6 +5101,7 @@ export class HortaEngine {
   }
 
   public startTourCutscene() {
+    this.exitPointerLock();
     this.phase = 'tour';
     this.mode = 'o';
     this.photoMode = false;
@@ -4616,6 +5150,7 @@ export class HortaEngine {
   }
 
   public startGateEntryCutscene() {
+    this.exitPointerLock();
     this.phase = 'gate';
     this.mode = 'o';
     this.photoMode = false;
@@ -4849,12 +5384,17 @@ export class HortaEngine {
     const cv = this.renderer.domElement;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.exitPointerLock();
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('orientationchange', this.onOrientationBound);
     window.visualViewport?.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('blur', this.onWindowBlurBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
+    document.removeEventListener('mousemove', this.onMouseMoveBound);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    document.removeEventListener('pointerlockerror', this.onPointerLockErrorBound);
     cv.removeEventListener('contextmenu', this.onContextMenuBound);
     cv.removeEventListener('pointerdown', this.onPointerDownBound);
     cv.removeEventListener('pointermove', this.onPointerMoveBound);

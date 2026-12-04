@@ -74,13 +74,19 @@ const INITIAL_HUD: EngineHudState = {
   sprayColor: SPRAY_COLORS[0].hex,
   spraySize: 0.24,
   sprayDensity: 2,
-  sprayContinuous: false,
+  sprayContinuous: true,
   sprayCount: 0,
+  canUndoSpray: false,
   photoMode: false,
   isReacting: false,
   nearbySpaceId: null,
   activeCourt: null,
   nearbyBallDist: null,
+  sureGoalReady: false,
+  ownGoalAimed: false,
+  pointerLocked: false,
+  pointerLockAuto: true,
+  mouseSensitivity: 1.0,
   isSitting: false,
   seedsCollected: 0,
   totalSeeds: GOLDEN_SEEDS.length,
@@ -144,6 +150,7 @@ export default function App() {
   const toastTimerRef = useRef<number | null>(null);
   const goalCelebrationTimerRef = useRef<number | null>(null);
   const saveCelebrationTimerRef = useRef<number | null>(null);
+  const celebrationSeqRef = useRef(0);
   const areaTimerRef = useRef<number | null>(null);
   const curtainTimerRef = useRef<number | null>(null);
   const lastBannerSpaceRef = useRef<string | null>(null);
@@ -316,6 +323,33 @@ export default function App() {
     }
   }, [activitiesOpen, mpSnapshot.chat.length]);
 
+  // Automatically release Pointer Lock whenever any menu, drawer, or modal opens
+  useEffect(() => {
+    if (
+      activitiesOpen ||
+      adminModalOpen ||
+      footballModalOpen ||
+      joinModalOpen ||
+      shareOpen ||
+      presentationOpen ||
+      settingsOpen ||
+      modal !== null ||
+      capturedPhotoUrl !== null
+    ) {
+      engineRef.current?.exitPointerLock();
+    }
+  }, [
+    activitiesOpen,
+    adminModalOpen,
+    footballModalOpen,
+    joinModalOpen,
+    shareOpen,
+    presentationOpen,
+    settingsOpen,
+    modal,
+    capturedPhotoUrl,
+  ]);
+
   useEffect(() => {
     const syncOrientation = () => {
       setIsLandscape(window.innerWidth > window.innerHeight);
@@ -435,8 +469,9 @@ export default function App() {
         mpRef.current?.sendRingBell();
       },
       onGoalCelebration: (data) => {
+        celebrationSeqRef.current += 1;
         setGoalCelebration({
-          id: Date.now(),
+          id: celebrationSeqRef.current,
           team: data.team,
           courtKey: data.courtKey,
           scorerName: data.scorerName,
@@ -445,7 +480,7 @@ export default function App() {
         if (goalCelebrationTimerRef.current) {
           clearTimeout(goalCelebrationTimerRef.current);
         }
-        const duration = data.type === 'supremo' ? 3000 : data.type === 'equipe' ? 2300 : 2500;
+        const duration = data.type === 'supremo' ? 3200 : data.type === 'equipe' ? 2300 : 2500;
         goalCelebrationTimerRef.current = window.setTimeout(() => {
           setGoalCelebration(null);
         }, duration);
@@ -454,8 +489,9 @@ export default function App() {
         mpRef.current?.sendBallSave(ballIndex, team, saveType);
       },
       onSaveCelebration: (data) => {
+        celebrationSeqRef.current += 1;
         setSaveCelebration({
-          id: Date.now(),
+          id: celebrationSeqRef.current,
           team: data.team,
           courtKey: data.courtKey,
           keeperName: data.keeperName,
@@ -1537,8 +1573,12 @@ export default function App() {
         spraySize={hud.spraySize}
         sprayDensity={hud.sprayDensity}
         sprayContinuous={hud.sprayContinuous}
+        canUndoSpray={hud.canUndoSpray}
         activeCourt={hud.activeCourt}
         nearbyBallDist={hud.nearbyBallDist}
+        sureGoalReady={hud.sureGoalReady}
+        ownGoalAimed={hud.ownGoalAimed}
+        pointerLocked={hud.pointerLocked}
         isSitting={hud.isSitting}
         footballTeam={hud.footballTeam}
         footballPosition={hud.footballPosition}
@@ -1549,7 +1589,7 @@ export default function App() {
         adminFly={hud.adminFly}
         onJoystickMove={(x, y) => engineRef.current?.setJoystick(x, y)}
         onJump={() => engineRef.current?.jump()}
-        onKickBall={() => engineRef.current?.kickNearestBall()}
+        onKickBall={(kickType) => engineRef.current?.kickNearestBall(kickType)}
         onGoalkeeperDive={(dir) => engineRef.current?.goalkeeperDive(dir)}
         onStandUp={() => engineRef.current?.standUp()}
         onVerticalMove={(dir) => engineRef.current?.setVerticalMove(dir)}
@@ -1570,6 +1610,9 @@ export default function App() {
         onChangeSpraySize={(size) => engineRef.current?.setSpraySize(size)}
         onChangeSprayDensity={(density) => engineRef.current?.setSprayDensity(density)}
         onChangeSprayContinuous={(cont) => engineRef.current?.setSprayContinuous(cont)}
+        onUndoSpray={() => engineRef.current?.undoLastSprayStroke()}
+        onMobileSprayHold={(active) => engineRef.current?.setMobileSprayHold(active)}
+        onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
         onTogglePhotoMode={handleTogglePhotoMode}
         onCapturePhoto={handleCapturePhoto}
         onFlipPhotoAngle={() => engineRef.current?.flipPhotoAngle()}
@@ -1596,6 +1639,11 @@ export default function App() {
                 ? 'Modo Leve ativado'
                 : 'Modo Bonito ativado'
           );
+        }}
+        onChangeMouseSensitivity={(val) => engineRef.current?.setMouseSensitivity(val)}
+        onTogglePointerLockAuto={(enabled) => {
+          engineRef.current?.setPointerLockAuto(enabled);
+          showToast(enabled ? 'Mira travada ao clicar ligada.' : 'Mira travada desligada.');
         }}
         playerName={playerName}
         playerColor={playerColor}

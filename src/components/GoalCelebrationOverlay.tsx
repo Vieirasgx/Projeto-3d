@@ -286,7 +286,7 @@ export function GoalCelebrationOverlay({ celebration }: GoalCelebrationOverlayPr
             Time {isVerde ? 'Verde' : 'Amarelo'}
           </span>
           <span className="mx-2 opacity-60">·</span>
-          <span className="text-[#fb923c]">+5 pts</span>
+          <span className="text-[#fb923c]">+8 pts</span>
         </div>
       </div>
     </div>

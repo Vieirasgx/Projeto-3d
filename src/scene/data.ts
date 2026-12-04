@@ -50,6 +50,7 @@ export type AvatarPose = 'none' | 'thumbsup' | 'wave' | 'jump' | 'cheer' | 'clap
 export type AppPhase = 'start' | 'tour' | 'gate' | 'play';
 export type FootballTeam = 'verde' | 'amarelo';
 export type FootballPosition = 'goleiro' | 'zagueiro' | 'meia' | 'atacante';
+export type KickType = 'fraco' | 'forte' | 'cavadinha';
 export type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
 export type SoundTrackId = 'manha' | 'quadra' | 'natureza' | 'off';
 export type MissionId = 'horta' | 'arte' | 'futebol' | 'escola';

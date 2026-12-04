@@ -10,6 +10,7 @@ import {
   CloudRain,
   Compass,
   Cpu,
+  Crosshair,
   Droplets,
   Footprints,
   GraduationCap,
@@ -68,6 +69,8 @@ interface ActivitiesDrawerProps {
   onModeChange: (mode: NavMode) => void;
   onOpenPresentation: () => void;
   onChangeQualityMode: (mode: QualityMode) => void;
+  onChangeMouseSensitivity: (value: number) => void;
+  onTogglePointerLockAuto: (enabled: boolean) => void;
   playerName: string;
   playerColor: string;
   playerGender: AvatarGender;
@@ -116,6 +119,8 @@ export function ActivitiesDrawer({
   onModeChange,
   onOpenPresentation,
   onChangeQualityMode,
+  onChangeMouseSensitivity,
+  onTogglePointerLockAuto,
   playerName,
   playerColor,
   playerGender,
@@ -884,6 +889,67 @@ export function ActivitiesDrawer({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Câmera, Mouse e Mira Travada */}
+            <div className="space-y-2.5 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75 flex items-center gap-1.5">
+                  <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sensibilidade da câmera</span>
+                </h3>
+                <div className="flex items-center gap-2">
+                  <span className="font-[var(--font-mono)] text-xs font-bold tabular-nums text-[#3f7a2a] dark:text-[#8fce6a]">
+                    {Math.round(hud.mouseSensitivity * 100)}%
+                  </span>
+                  {Math.abs(hud.mouseSensitivity - 1) > 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeMouseSensitivity(1.0)}
+                      className="text-[11px] font-semibold underline opacity-75 hover:opacity-100 cursor-pointer"
+                    >
+                      Padrão
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                type="range"
+                min={0.25}
+                max={2.5}
+                step={0.05}
+                value={hud.mouseSensitivity}
+                aria-label="Sensibilidade do mouse e toque"
+                onChange={(e) => onChangeMouseSensitivity(Number(e.target.value))}
+                className="w-full accent-[#3f7a2a] dark:accent-[#8fce6a] cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-[10px] opacity-60 font-medium">
+                <span>Lenta (25%)</span>
+                <span>Equilibrada (100%)</span>
+                <span>Rápida (250%)</span>
+              </div>
+
+              {!isMobileTouch && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold">Mira travada ao clicar</div>
+                    <p className="text-[11px] opacity-70 leading-snug">
+                      Vire sem segurar o botão esquerdo. Esc solta o mouse.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onTogglePointerLockAuto(!hud.pointerLockAuto)}
+                    className={`shrink-0 px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                      hud.pointerLockAuto
+                        ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
+                        : 'bg-[#e6eedb] dark:bg-[#23321f]'
+                    }`}
+                  >
+                    {hud.pointerLockAuto ? 'Ligada' : 'Desligada'}
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Trilha Sonora */}

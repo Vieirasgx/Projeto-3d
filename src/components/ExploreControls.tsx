@@ -8,8 +8,10 @@ import {
   BookOpen,
   Camera,
   CircleDot,
+  Crosshair,
   DoorOpen,
   Droplets,
+  Eraser,
   Hand,
   Lock,
   Paintbrush,
@@ -21,9 +23,16 @@ import {
   Sparkles,
   Sprout,
   ThumbsUp,
+  TrendingUp,
   X,
 } from 'lucide-react';
-import { AvatarPose, FootballPosition, FootballTeam, QUICK_GESTURES } from '../scene/data';
+import {
+  AvatarPose,
+  FootballPosition,
+  FootballTeam,
+  KickType,
+  QUICK_GESTURES,
+} from '../scene/data';
 import { ProximityAction } from '../scene/worldBuilder';
 import { SprayStudioBar } from './SprayStudioBar';
 
@@ -38,8 +47,12 @@ interface ExploreControlsProps {
   spraySize: number;
   sprayDensity: 1 | 2 | 3;
   sprayContinuous: boolean;
+  canUndoSpray: boolean;
   activeCourt: 0 | 1 | null;
   nearbyBallDist: number | null;
+  sureGoalReady: boolean;
+  ownGoalAimed: boolean;
+  pointerLocked: boolean;
   isSitting: boolean;
   footballTeam: FootballTeam;
   footballPosition: FootballPosition;
@@ -50,7 +63,7 @@ interface ExploreControlsProps {
   adminFly: boolean;
   onJoystickMove: (x: number, y: number) => void;
   onJump: () => void;
-  onKickBall: () => void;
+  onKickBall: (kickType: KickType) => void;
   onGoalkeeperDive: (dir: -1 | 0 | 1) => void;
   onStandUp: () => void;
   onVerticalMove: (dir: -1 | 0 | 1) => void;
@@ -64,6 +77,9 @@ interface ExploreControlsProps {
   onChangeSpraySize: (size: number) => void;
   onChangeSprayDensity: (density: 1 | 2 | 3) => void;
   onChangeSprayContinuous: (continuous: boolean) => void;
+  onUndoSpray: () => void;
+  onMobileSprayHold: (active: boolean) => void;
+  onRequestPointerLock: () => void;
   onTogglePhotoMode: () => void;
   onCapturePhoto: () => void;
   onFlipPhotoAngle: () => void;
@@ -130,8 +146,12 @@ export function ExploreControls({
   spraySize,
   sprayDensity,
   sprayContinuous,
+  canUndoSpray,
   activeCourt,
   nearbyBallDist,
+  sureGoalReady,
+  ownGoalAimed,
+  pointerLocked,
   isSitting,
   footballTeam,
   footballPosition,
@@ -156,6 +176,9 @@ export function ExploreControls({
   onChangeSpraySize,
   onChangeSprayDensity,
   onChangeSprayContinuous,
+  onUndoSpray,
+  onMobileSprayHold,
+  onRequestPointerLock,
   onTogglePhotoMode,
   onCapturePhoto,
   onFlipPhotoAngle,
@@ -196,6 +219,61 @@ export function ExploreControls({
 
   return (
     <>
+      {/* Centered First-Person Reticle (when Pointer Locked or Mobile Spray Active) */}
+      {!photoMode && (pointerLocked || (showTouchControls && hasSpray && sprayActive)) && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center justify-center"
+        >
+          {hasSpray && sprayActive ? (
+            <div
+              className="w-5 h-5 rounded-full border-2 flex items-center justify-center shadow"
+              style={{
+                borderColor: sprayMode === 'erase' ? '#f59e0b' : sprayColor === '#ffffff' ? '#1f2e18' : '#ffffff',
+                backgroundColor:
+                  sprayMode === 'erase' ? 'rgba(245,158,11,0.2)' : 'rgba(0,0,0,0.12)',
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: sprayMode === 'erase' ? '#f59e0b' : sprayColor }}
+              />
+            </div>
+          ) : sureGoalReady ? (
+            <div className="w-6 h-6 rounded-full border-2 border-[#facc15] flex items-center justify-center shadow">
+              <span className="w-2 h-2 rounded-full bg-[#facc15] ring-1 ring-black/60" />
+            </div>
+          ) : (
+            <span className="w-2 h-2 rounded-full bg-white ring-1 ring-black/65 shadow-sm" />
+          )}
+        </div>
+      )}
+
+      {/* Subtle Desktop Pointer Lock Indicator / Toggle */}
+      {!showTouchControls && !photoMode && (
+        <div className="fixed left-4 bottom-[calc(0.9rem+env(safe-area-inset-bottom))] z-20">
+          {pointerLocked ? (
+            <div className="pointer-events-none flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#182215]/88 text-[#e6eedb] border border-[#8fce6a]/30 text-[11px] font-semibold shadow-md">
+              <Crosshair className="w-3.5 h-3.5 text-[#8fce6a]" aria-hidden="true" />
+              <span>Mira livre ·</span>
+              <kbd className="px-1 py-0.5 rounded bg-white/15 font-[var(--font-mono)] text-[10px]">
+                Esc
+              </kbd>
+              <span>solta</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onRequestPointerLock}
+              className="flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-[#fafcf6] dark:bg-[#182215] text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 text-xs font-semibold shadow-md hover:opacity-95 cursor-pointer"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" aria-hidden="true" />
+              <span>Travar mira</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Placar contextual ao entrar em uma das 2 quadras */}
       {!photoMode && !(hasSpray && sprayActive) && activeCourt !== null && (
         <div className="fixed top-[calc(3.6rem+env(safe-area-inset-top))] sm:top-[max(0.65rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-[#fafcf6]/95 dark:bg-[#182215]/95 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-xl px-3 py-1.5 shadow-md text-xs font-bold tabular-nums whitespace-nowrap">
@@ -266,7 +344,7 @@ export function ExploreControls({
         </div>
       )}
 
-      {/* Spray Studio Bar with Color Wheel, Size, Density & Eraser */}
+      {/* Spray Studio Bar with Collapsible Dock, Quick Swatches, Wheel Popover & Undo */}
       {!photoMode && hasSpray && sprayActive && (
         <SprayStudioBar
           sprayColor={sprayColor}
@@ -274,11 +352,15 @@ export function ExploreControls({
           spraySize={spraySize}
           sprayDensity={sprayDensity}
           sprayContinuous={sprayContinuous}
+          canUndo={canUndoSpray}
+          pointerLocked={pointerLocked}
+          showTouchControls={showTouchControls}
           onSelectColor={onSelectSprayColor}
           onChangeMode={onChangeSprayMode}
           onChangeSize={onChangeSpraySize}
           onChangeDensity={onChangeSprayDensity}
           onChangeContinuous={onChangeSprayContinuous}
+          onUndo={onUndoSpray}
           onClose={onToggleSpray}
         />
       )}
@@ -620,25 +702,120 @@ export function ExploreControls({
               </button>
             )}
 
-            {nearbyBallDist !== null && (
+            {showTouchControls && hasSpray && sprayActive && (
               <button
                 type="button"
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  onKickBall();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // Ignore
+                  }
+                  onMobileSprayHold(true);
                 }}
-                aria-label="Chutar bola"
-                className="min-h-[50px] px-3.5 rounded-2xl flex items-center gap-1.5 bg-[#d97706] text-white border-2 border-[#fef3c7] shadow-lg active:scale-95 transition-transform text-xs sm:text-sm font-bold touch-none cursor-pointer"
+                onPointerUp={() => onMobileSprayHold(false)}
+                onPointerCancel={() => onMobileSprayHold(false)}
+                onLostPointerCapture={() => onMobileSprayHold(false)}
+                aria-label={sprayMode === 'erase' ? 'Segurar para apagar tinta' : 'Segurar para pintar'}
+                className={`min-h-[52px] px-4 rounded-2xl flex items-center gap-1.5 border-2 border-white shadow-lg active:scale-95 transition-transform text-xs sm:text-sm font-bold touch-none cursor-pointer ${
+                  sprayMode === 'erase'
+                    ? 'bg-[#d97706] text-white'
+                    : 'bg-[#3f7a2a] dark:bg-[#8fce6a] text-white dark:text-[#12200e]'
+                }`}
               >
-                {!showTouchControls && (
-                  <kbd className="px-1.5 py-0.5 rounded bg-black/20 font-[var(--font-mono)] text-[11px]">
-                    F
-                  </kbd>
+                {sprayMode === 'erase' ? (
+                  <Eraser className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Paintbrush className="w-4 h-4" aria-hidden="true" />
                 )}
-                <CircleDot className="w-4 h-4" aria-hidden="true" />
-                <span>Chutar</span>
+                <span>{sprayMode === 'erase' ? 'Apagar' : 'Pintar'}</span>
               </button>
+            )}
+
+            {nearbyBallDist !== null && (
+              <div className="flex flex-col items-end gap-1">
+                {sureGoalReady && (
+                  <div className="pointer-events-none px-2.5 py-0.5 rounded-lg bg-[#18120a] text-[#facc15] border border-[#facc15]/70 text-[10px] font-black uppercase tracking-wider shadow">
+                    Gol Supremo pronto
+                  </div>
+                )}
+                {!sureGoalReady && ownGoalAimed && (
+                  <div className="pointer-events-none px-2 py-0.5 rounded-lg bg-[#450a0a] text-[#fecaca] border border-[#f87171]/60 text-[10px] font-bold shadow">
+                    Seu próprio gol
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5 bg-[#fafcf6] dark:bg-[#182215] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-2xl p-1 shadow-lg">
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onKickBall('fraco');
+                    }}
+                    aria-label="Chute fraco / passe"
+                    className="min-h-[44px] px-2.5 sm:px-3 rounded-xl flex items-center gap-1 bg-[#2f4530] text-white active:scale-95 transition-transform text-xs font-bold touch-none cursor-pointer whitespace-nowrap"
+                  >
+                    {!showTouchControls && (
+                      <kbd className="px-1 py-0.5 rounded bg-black/25 font-[var(--font-mono)] text-[10px]">
+                        Z
+                      </kbd>
+                    )}
+                    <span>Fraco</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onKickBall('forte');
+                    }}
+                    aria-label={sureGoalReady ? 'Chutar Gol Supremo' : 'Chute forte'}
+                    className={`min-h-[44px] px-3 sm:px-3.5 rounded-xl flex items-center gap-1 active:scale-95 transition-transform text-xs font-extrabold touch-none cursor-pointer whitespace-nowrap ${
+                      sureGoalReady
+                        ? 'bg-[#facc15] text-[#1a1304] border-2 border-[#713f12] shadow-md'
+                        : 'bg-[#d97706] text-white'
+                    }`}
+                  >
+                    {!showTouchControls && (
+                      <kbd
+                        className={`px-1 py-0.5 rounded font-[var(--font-mono)] text-[10px] ${
+                          sureGoalReady ? 'bg-black/15 text-[#1a1304]' : 'bg-black/25 text-white'
+                        }`}
+                      >
+                        F
+                      </kbd>
+                    )}
+                    {sureGoalReady ? (
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <CircleDot className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>{sureGoalReady ? 'Supremo!' : 'Forte'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onKickBall('cavadinha');
+                    }}
+                    aria-label="Chute cavadinha por cobertura"
+                    className="min-h-[44px] px-2.5 sm:px-3 rounded-xl flex items-center gap-1 bg-[#0284c7] text-white active:scale-95 transition-transform text-xs font-bold touch-none cursor-pointer whitespace-nowrap"
+                  >
+                    {!showTouchControls && (
+                      <kbd className="px-1 py-0.5 rounded bg-black/25 font-[var(--font-mono)] text-[10px]">
+                        V
+                      </kbd>
+                    )}
+                    <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Cavadinha</span>
+                  </button>
+                </div>
+              </div>
             )}
 
             {contextAction && !(contextAction.kind === 'ball' && nearbyBallDist !== null) && (

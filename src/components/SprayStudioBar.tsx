@@ -1,5 +1,13 @@
-import { useEffect, useRef } from 'react';
-import { Eraser, Paintbrush, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  Paintbrush,
+  Palette,
+  Undo2,
+  X,
+} from 'lucide-react';
 import { SPRAY_COLORS } from '../scene/data';
 
 interface SprayStudioBarProps {
@@ -8,19 +16,23 @@ interface SprayStudioBarProps {
   spraySize: number;
   sprayDensity: 1 | 2 | 3;
   sprayContinuous: boolean;
+  canUndo: boolean;
+  pointerLocked: boolean;
+  showTouchControls: boolean;
   onSelectColor: (hex: string) => void;
   onChangeMode: (mode: 'paint' | 'erase') => void;
   onChangeSize: (size: number) => void;
   onChangeDensity: (density: 1 | 2 | 3) => void;
   onChangeContinuous: (continuous: boolean) => void;
+  onUndo: () => void;
   onClose: () => void;
 }
 
-const BRUSH_SIZES: { label: string; size: number }[] = [
-  { label: 'P', size: 0.14 },
-  { label: 'M', size: 0.24 },
-  { label: 'G', size: 0.36 },
-  { label: 'GG', size: 0.48 },
+const BRUSH_SIZES: { label: string; size: number; dot: number }[] = [
+  { label: 'P', size: 0.14, dot: 6 },
+  { label: 'M', size: 0.24, dot: 9 },
+  { label: 'G', size: 0.36, dot: 12 },
+  { label: 'GG', size: 0.48, dot: 15 },
 ];
 
 const INK_STRENGTHS: { label: string; value: 1 | 2 | 3 }[] = [
@@ -49,17 +61,24 @@ export function SprayStudioBar({
   spraySize,
   sprayDensity,
   sprayContinuous,
+  canUndo,
+  pointerLocked,
+  showTouchControls,
   onSelectColor,
   onChangeMode,
   onChangeSize,
   onChangeDensity,
   onChangeContinuous,
+  onUndo,
   onClose,
 }: SprayStudioBarProps) {
   const wheelRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [wheelOpen, setWheelOpen] = useState(false);
 
   useEffect(() => {
+    if (collapsed || !wheelOpen) return;
     const cv = wheelRef.current;
     if (!cv) return;
     const ctx = cv.getContext('2d');
@@ -78,8 +97,8 @@ export function SprayStudioBar({
       const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
       grad.addColorStop(0, '#ffffff');
       grad.addColorStop(0.28, `hsl(${deg}, 100%, 72%)`);
-      grad.addColorStop(0.75, `hsl(${deg}, 100%, 50%)`);
-      grad.addColorStop(1, `hsl(${deg}, 95%, 36%)`);
+      grad.addColorStop(0.76, `hsl(${deg}, 100%, 50%)`);
+      grad.addColorStop(1, `hsl(${deg}, 92%, 34%)`);
       ctx.beginPath();
       ctx.moveTo(cx, cy);
       ctx.arc(cx, cy, radius, start, end);
@@ -93,7 +112,7 @@ export function SprayStudioBar({
     ctx.strokeStyle = 'rgba(0,0,0,0.22)';
     ctx.lineWidth = 2;
     ctx.stroke();
-  }, []);
+  }, [collapsed, wheelOpen]);
 
   const pickWheelColor = (clientX: number, clientY: number) => {
     const cv = wheelRef.current;
@@ -105,75 +124,41 @@ export function SprayStudioBar({
     const dy = clientY - rect.top - cy;
     const maxR = Math.min(cx, cy);
     const dist = Math.hypot(dx, dy);
-    if (dist > maxR + 6) return;
+    if (dist > maxR + 8) return;
 
     const norm = Math.min(1, dist / maxR);
     let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
     if (deg < 0) deg += 360;
     const sat = norm < 0.14 ? 0 : Math.min(100, norm * 115);
-    const light = norm < 0.14 ? 98 : 74 - norm * 32;
+    const light = norm < 0.14 ? 98 : 74 - norm * 34;
     onSelectColor(hslToHex(deg, sat, light));
   };
+
+  const hintText = showTouchControls
+    ? 'Segure "Pintar" ou toque na parede'
+    : pointerLocked
+      ? 'Esq: pintar · Dir: apagar · Esc: ajustar'
+      : 'Clique na tela para mirar · Esc: editar';
 
   return (
     <div
       aria-label="Estúdio de Spray"
-      className="fixed left-1/2 -translate-x-1/2 z-25 w-[min(520px,94vw)] bottom-[calc(0.85rem+env(safe-area-inset-bottom))] max-sm:top-14 max-sm:bottom-auto [@media(max-height:500px)]:top-13 [@media(max-height:500px)]:bottom-auto [@media(max-height:500px)]:w-[min(460px,90vw)] max-h-[calc(100dvh-7rem)] overflow-y-auto bg-[#fafcf6]/98 dark:bg-[#182215]/98 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-2xl p-2 sm:p-3 shadow-2xl space-y-2"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed left-1/2 -translate-x-1/2 z-25 bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-sm:top-[calc(3.4rem+env(safe-area-inset-top))] max-sm:bottom-auto [@media(max-height:500px)]:top-[calc(3.15rem+env(safe-area-inset-top))] [@media(max-height:500px)]:bottom-auto w-fit max-w-[min(476px,95vw)] bg-[#fafcf6] dark:bg-[#182215] text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/40 dark:border-[#8fce6a]/40 rounded-2xl shadow-2xl"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="w-4 h-4 rounded-full border border-black/25 shrink-0"
-            style={{ backgroundColor: sprayMode === 'erase' ? '#ffffff' : sprayColor }}
-          />
-          <span className="text-xs font-bold text-[#3f7a2a] dark:text-[#8fce6a] truncate">
-            {sprayMode === 'erase' ? 'Borracha (toque na tinta da parede)' : 'Pintar muros e paredes'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => onChangeMode('paint')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-              sprayMode === 'paint'
-                ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                : 'bg-[#e6eedb] dark:bg-[#23321f]'
-            }`}
-          >
-            <Paintbrush className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Pintar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeMode('erase')}
-            className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-              sprayMode === 'erase'
-                ? 'bg-[#b45309] text-white'
-                : 'bg-[#e6eedb] dark:bg-[#23321f]'
-            }`}
-          >
-            <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Borracha</span>
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Guardar spray"
-            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
-        {/* Roda de Cores */}
-        <div className="flex items-center gap-2 shrink-0">
+      {/* Custom Color Wheel Popover */}
+      {!collapsed && wheelOpen && (
+        <div className="absolute left-1/2 -translate-x-1/2 sm:bottom-full sm:mb-2 max-sm:top-full max-sm:mt-2 [@media(max-height:500px)]:top-full [@media(max-height:500px)]:mt-2 bg-[#fafcf6] dark:bg-[#182215] border border-[#3f7a2a]/40 dark:border-[#8fce6a]/40 rounded-2xl p-3 shadow-2xl flex flex-col items-center gap-2 z-30">
+          <div className="flex items-center justify-between w-full gap-3">
+            <span className="text-[11px] font-bold opacity-85">Cor livre</span>
+            <span className="font-[var(--font-mono)] text-[10px] uppercase opacity-70">
+              {sprayColor}
+            </span>
+          </div>
           <canvas
             ref={wheelRef}
-            width={88}
-            height={88}
+            width={132}
+            height={132}
             onPointerDown={(e) => {
               e.stopPropagation();
               draggingRef.current = true;
@@ -196,99 +181,209 @@ export function SprayStudioBar({
               draggingRef.current = false;
             }}
             aria-label="Roda de cores do spray"
-            className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] rounded-full touch-none cursor-crosshair shrink-0"
+            className="w-[120px] h-[120px] rounded-full touch-none cursor-crosshair"
           />
+          <button
+            type="button"
+            onClick={() => setWheelOpen(false)}
+            className="w-full py-1.5 rounded-lg text-[11px] font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] cursor-pointer"
+          >
+            Usar cor
+          </button>
+        </div>
+      )}
 
-          <div className="grid grid-cols-3 gap-1.5">
-            {SPRAY_COLORS.slice(0, 6).map((c) => (
-              <button
-                key={c.hex}
-                type="button"
-                title={c.label}
-                aria-label={`Cor rápida ${c.label}`}
-                onClick={() => onSelectColor(c.hex)}
-                style={{ backgroundColor: c.hex }}
-                className={`w-6 h-6 rounded-full border border-black/25 cursor-pointer transition-transform ${
-                  sprayMode === 'paint' && sprayColor.toLowerCase() === c.hex.toLowerCase()
-                    ? 'ring-2 ring-offset-1 ring-[#3f7a2a] dark:ring-[#8fce6a] scale-110'
-                    : 'opacity-85 hover:opacity-100'
-                }`}
-              />
-            ))}
+      {/* Compact Single-Row Top Toolbar */}
+      <div className="flex items-center justify-between gap-1.5 px-2.5 py-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            aria-hidden="true"
+            className="w-5 h-5 rounded-full border-2 border-black/20 dark:border-white/25 shrink-0"
+            style={{ backgroundColor: sprayMode === 'erase' ? '#f59e0b' : sprayColor }}
+          />
+          <div className="flex items-center rounded-xl bg-[#e6eedb] dark:bg-[#23321f] p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeMode('paint')}
+              className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[32px] rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                sprayMode === 'paint'
+                  ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
+                  : 'opacity-80 hover:opacity-100'
+              }`}
+            >
+              <Paintbrush className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pintar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeMode('erase')}
+              className={`flex items-center gap-1 px-2.5 py-1.5 min-h-[32px] rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                sprayMode === 'erase'
+                  ? 'bg-[#d97706] text-white'
+                  : 'opacity-80 hover:opacity-100'
+              }`}
+            >
+              <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Apagar</span>
+            </button>
           </div>
         </div>
 
-        {/* Controles de Tamanho do Pincel, Tinta e Traço */}
-        <div className="flex-1 min-w-[200px] space-y-1.5 text-[11px]">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold opacity-80 whitespace-nowrap">Pincel:</span>
-            <div className="flex items-center gap-1">
-              {BRUSH_SIZES.map((b) => (
-                <button
-                  key={b.label}
-                  type="button"
-                  onClick={() => onChangeSize(b.size)}
-                  className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
-                    Math.abs(spraySize - b.size) < 0.04
-                      ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'bg-[#e6eedb] dark:bg-[#23321f]'
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            title="Desfazer último traço (Ctrl+Z)"
+            aria-label="Desfazer último traço"
+            className="min-h-[34px] px-2 rounded-lg flex items-center gap-1 text-[11px] font-bold bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-90 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Desfazer</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCollapsed((c) => !c);
+              setWheelOpen(false);
+            }}
+            title={collapsed ? 'Expandir cores e pincel' : 'Recolher painel'}
+            aria-label={collapsed ? 'Expandir painel do spray' : 'Recolher painel do spray'}
+            className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-90 cursor-pointer"
+          >
+            {collapsed ? (
+              <ChevronUp className="w-4 h-4" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="w-4 h-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            title="Guardar spray"
+            aria-label="Guardar spray"
+            className="w-8 h-8 rounded-lg flex items-center justify-center bg-[#fee2e2] dark:bg-[#3f1d1d] text-[#991b1b] dark:text-[#fecaca] hover:opacity-90 cursor-pointer"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Expandable Swatches + Brush Settings */}
+      {!collapsed && (
+        <div className="px-2.5 pb-2.5 pt-1 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/15 space-y-2">
+          {/* All 8 Quick Colors + Free Wheel Button */}
+          <div className="flex items-center justify-between gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {SPRAY_COLORS.map((c) => {
+                const selected =
+                  sprayMode === 'paint' && sprayColor.toLowerCase() === c.hex.toLowerCase();
+                return (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    title={c.label}
+                    aria-label={`Cor ${c.label}`}
+                    onClick={() => {
+                      onSelectColor(c.hex);
+                      setWheelOpen(false);
+                    }}
+                    style={{ backgroundColor: c.hex }}
+                    className={`w-7 h-7 rounded-full border cursor-pointer transition-transform ${
+                      c.hex === '#ffffff'
+                        ? 'border-black/35'
+                        : 'border-black/20 dark:border-white/25'
+                    } ${
+                      selected
+                        ? 'ring-2 ring-offset-2 ring-[#3f7a2a] dark:ring-[#8fce6a] dark:ring-offset-[#182215] scale-110'
+                        : 'hover:scale-105'
+                    }`}
+                  />
+                );
+              })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setWheelOpen((o) => !o)}
+              aria-label="Abrir roda de cores"
+              aria-expanded={wheelOpen}
+              className={`h-7 px-2 rounded-lg flex items-center gap-1 text-[11px] font-bold cursor-pointer border transition-colors ${
+                wheelOpen
+                  ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
+                  : 'bg-[#e6eedb] dark:bg-[#23321f] border-transparent hover:border-[#3f7a2a]/40'
+              }`}
+            >
+              <Palette className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Mais</span>
+            </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold opacity-80 whitespace-nowrap">Tinta:</span>
+          {/* Streamlined Single-Bar Brush Controls */}
+          <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+            {/* Size */}
             <div className="flex items-center gap-1">
+              {BRUSH_SIZES.map((b) => {
+                const active = Math.abs(spraySize - b.size) < 0.04;
+                return (
+                  <button
+                    key={b.label}
+                    type="button"
+                    title={`Tamanho ${b.label}`}
+                    aria-label={`Pincel ${b.label}`}
+                    onClick={() => onChangeSize(b.size)}
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
+                        : 'bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-85'
+                    }`}
+                  >
+                    <span
+                      className="rounded-full bg-current"
+                      style={{ width: b.dot, height: b.dot }}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Ink Density */}
+            <div className="flex items-center rounded-lg bg-[#e6eedb] dark:bg-[#23321f] p-0.5">
               {INK_STRENGTHS.map((ink) => (
                 <button
                   key={ink.value}
                   type="button"
                   onClick={() => onChangeDensity(ink.value)}
-                  className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
+                  className={`px-2 py-1 rounded-md font-bold cursor-pointer transition-colors ${
                     sprayDensity === ink.value
                       ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'bg-[#e6eedb] dark:bg-[#23321f]'
+                      : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   {ink.label}
                 </button>
               ))}
             </div>
+
+            {/* Continuous vs Tap */}
+            <button
+              type="button"
+              onClick={() => onChangeContinuous(!sprayContinuous)}
+              title="Alternar entre traço contínuo e por toque"
+              className="px-2 py-1.5 rounded-lg font-bold bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-90 cursor-pointer whitespace-nowrap"
+            >
+              {sprayContinuous ? 'Contínuo' : 'Por toque'}
+            </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-semibold opacity-80 whitespace-nowrap">Aplicação:</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onChangeContinuous(false)}
-                className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
-                  !sprayContinuous
-                    ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                    : 'bg-[#e6eedb] dark:bg-[#23321f]'
-                }`}
-              >
-                Por toque
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeContinuous(true)}
-                className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
-                  sprayContinuous
-                    ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                    : 'bg-[#e6eedb] dark:bg-[#23321f]'
-                }`}
-              >
-                Arrastar
-              </button>
-            </div>
+          {/* Crisp 1-line controls hint */}
+          <div className="text-[10px] font-medium opacity-70 text-center leading-tight">
+            {hintText}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
