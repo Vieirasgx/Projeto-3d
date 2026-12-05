@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Download, Megaphone, PauseCircle, X } from 'lucide-react';
 import {
@@ -17,11 +17,11 @@ import {
   saveUserCloudProgress,
   subscribeRoomCloud,
 } from './scene/cloudSync';
-import { ActivitiesDrawer } from './components/ActivitiesDrawer';
-import { AdminGodModal } from './components/AdminGodModal';
+import { ActivitiesDrawer, DrawerTab } from './components/ActivitiesDrawer';
+import type { AdminMusicDraft, AdminTab } from './components/AdminGodModal';
 import { ControlDock } from './components/ControlDock';
+import { ControlsGuidePanel } from './components/ControlsGuidePanel';
 import { ExploreControls } from './components/ExploreControls';
-import { FootballModal } from './components/FootballModal';
 import {
   GoalCelebrationData,
   GoalCelebrationOverlay,
@@ -32,16 +32,23 @@ import {
 } from './components/SaveCelebrationOverlay';
 import { InfoModal, ModalState } from './components/InfoModal';
 import { LiveChatOverlay } from './components/LiveChatOverlay';
-import { PresentationCard } from './components/PresentationCard';
-import { ShareStudentModal } from './components/ShareStudentModal';
+import { PresentationManager } from './components/presentation/PresentationManager';
+import type { SettingsCategory } from './components/SettingsCategoriesPanel';
+import { SpotifyPlayerDock } from './components/SpotifyPlayerDock';
 import { StartOverlay } from './components/StartOverlay';
 import { StudentJoinModal } from './components/StudentJoinModal';
 import { TopBar } from './components/TopBar';
+import {
+  CONTROLS_GUIDE_SEEN_KEY,
+  CameraSettings,
+  DEFAULT_CAMERA_SETTINGS,
+} from './scene/cameraSettings';
 import {
   AVATAR_COLORS,
   AvatarGender,
   AvatarPose,
   CameraPresetKey,
+  DEFAULT_SKIN_COLOR,
   DoorGroup,
   FootballPosition,
   FootballTeam,
@@ -49,14 +56,28 @@ import {
   NavMode,
   QualityMode,
   RoleMode,
+  RoomMusicState,
   SHOWCASE_SPACES,
   SPRAY_COLORS,
-  SoundTrackId,
   SprayStroke,
   TOUR_STOPS,
 } from './scene/data';
 import { EngineHudState, HortaEngine } from './scene/HortaEngine';
 import { MultiplayerClient, MultiplayerSnapshot } from './scene/MultiplayerClient';
+import { AudioSettings, loadAudioSettings } from './scene/soundEngine';
+
+const AdminGodModal = lazy(() =>
+  import('./components/AdminGodModal').then((m) => ({ default: m.AdminGodModal }))
+);
+const FootballModal = lazy(() =>
+  import('./components/FootballModal').then((m) => ({ default: m.FootballModal }))
+);
+const PresentationCard = lazy(() =>
+  import('./components/PresentationCard').then((m) => ({ default: m.PresentationCard }))
+);
+const ShareStudentModal = lazy(() =>
+  import('./components/ShareStudentModal').then((m) => ({ default: m.ShareStudentModal }))
+);
 
 const INITIAL_HUD: EngineHudState = {
   mode: 'o',
@@ -78,6 +99,10 @@ const INITIAL_HUD: EngineHudState = {
   sprayCount: 0,
   canUndoSpray: false,
   photoMode: false,
+  thirdPerson: false,
+  cameraLocked: false,
+  sprinting: false,
+  stamina: 100,
   isReacting: false,
   nearbySpaceId: null,
   activeCourt: null,
@@ -86,7 +111,11 @@ const INITIAL_HUD: EngineHudState = {
   ownGoalAimed: false,
   pointerLocked: false,
   pointerLockAuto: true,
-  mouseSensitivity: 1.0,
+  pointerLockSupported: true,
+  pointerLockFailed: false,
+  touchpadGlideActive: false,
+  mouseSensitivity: DEFAULT_CAMERA_SETTINGS.sensitivityX,
+  cameraSettings: { ...DEFAULT_CAMERA_SETTINGS },
   isSitting: false,
   seedsCollected: 0,
   totalSeeds: GOLDEN_SEEDS.length,
@@ -104,6 +133,7 @@ const INITIAL_HUD: EngineHudState = {
   ballGravity: 'normal',
   qualityMode: 'auto',
   effectiveQuality: 'alto',
+  shadowsEnabled: true,
 };
 
 function parseRouteParams(): { role: RoleMode; roomId: string } {
@@ -130,15 +160,36 @@ function triggerImageDownload(dataUrl: string, filename: string) {
 function detectTouchControls(): boolean {
   if (typeof window === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  const isChromebook = /CrOS/i.test(ua);
-  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean } })
+    .userAgentData;
+  const finePrimary = window.matchMedia?.('(pointer: fine)').matches ?? false;
+  const anyFine = window.matchMedia?.('(any-pointer: fine)').matches ?? false;
+  const hasHover = window.matchMedia?.('(hover: hover)').matches ?? false;
   const coarsePrimary = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const hasFinePointer = window.matchMedia?.('(any-pointer: fine)').matches ?? false;
-  if (isChromebook) {
-    return coarsePrimary && !hasFinePointer;
+
+  // Desktop pointers (mouse / touchpad) always win unless explicitly mobile phone
+  if (finePrimary) return false;
+
+  // Chromebooks & Windows/Linux desktops default to PC controls even with touchscreens
+  if (/CrOS|Windows NT/i.test(ua)) return false;
+
+  // iPadOS reports Macintosh UA with multi-touch and coarse-only pointer
+  const isIpadOs =
+    /Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1 && coarsePrimary && !anyFine;
+  if (/Macintosh/i.test(ua) && !isIpadOs) return false;
+
+  if (uaData && typeof uaData.mobile === 'boolean') {
+    if (uaData.mobile) return !anyFine;
   }
-  if (isMobileUa) return true;
-  return coarsePrimary && !hasFinePointer;
+
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || isIpadOs;
+  if (isMobileUa) {
+    // Tablet/phone connected to a real mouse + hover stays in PC mode
+    if (hasHover && anyFine) return false;
+    return true;
+  }
+
+  return coarsePrimary && !anyFine && !hasHover;
 }
 
 export default function App() {
@@ -169,14 +220,24 @@ export default function App() {
 
   const [playerName, setPlayerName] = useState<string>('');
   const [playerGender, setPlayerGender] = useState<AvatarGender>('masculino');
-  const [playerColor, setPlayerColor] = useState<string>(() => {
-    const idx = Math.floor(Math.random() * AVATAR_COLORS.length);
-    return AVATAR_COLORS[idx];
+  const [playerColor, setPlayerColor] = useState<string>(AVATAR_COLORS[0]);
+  const [playerSkinColor, setPlayerSkinColor] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('horta_player_skin');
+      if (saved && /^#[0-9a-fA-F]{6}$/.test(saved)) return saved;
+    } catch {
+      // Ignore
+    }
+    return DEFAULT_SKIN_COLOR;
   });
 
   const [joined, setJoined] = useState<boolean>(false);
+  const [introActive, setIntroActive] = useState<boolean>(true);
   const [joinModalOpen, setJoinModalOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [controlsGuideOpen, setControlsGuideOpen] = useState<boolean>(false);
+  const controlsGuideAutoShownRef = useRef<boolean>(false);
+  const lastPointerLockEscapeAtRef = useRef<number>(0);
   const [curtainDark, setCurtainDark] = useState<boolean>(false);
   const [tourCaption, setTourCaption] = useState<string>('');
   const [tourIndex, setTourIndex] = useState<number>(0);
@@ -184,6 +245,7 @@ export default function App() {
   const [areaBanner, setAreaBanner] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab>('poderes');
   const [footballModalOpen, setFootballModalOpen] = useState(false);
   const [footballModalCourt, setFootballModalCourt] = useState<0 | 1>(0);
   const [likedProjects, setLikedProjects] = useState<string[]>(() => {
@@ -212,7 +274,7 @@ export default function App() {
       rain: false,
       frozen: false,
       ballGravity: 'normal',
-      chalkboardText: 'Horta Escolar 3D\nBem-vindos à nossa escola!',
+      chalkboardText: 'Cultivando o Futuro\nCEPI Polivalente Antônio Carlos Paniago',
       announcement: '',
       announcementAt: 0,
     },
@@ -236,8 +298,15 @@ export default function App() {
   const [telhadoVisible, setTelhadoVisible] = useState(true);
   const [labelsVisible, setLabelsVisible] = useState(true);
   const [rainOn, setRainOn] = useState(false);
-  const [soundTrack, setSoundTrack] = useState<SoundTrackId>('manha');
-  const [soundMuted, setSoundMuted] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
+  const soundMuted = audioSettings.muted;
+  const [localAdminMusic, setLocalAdminMusic] = useState<RoomMusicState | null>(null);
+  const [dismissedRoomMusicId, setDismissedRoomMusicId] = useState<string | null>(null);
+  const lastRoomMusicIdRef = useRef<string | null>(null);
+  const [spotifyExpanded, setSpotifyExpanded] = useState(false);
+  const [requestedDrawerTab, setRequestedDrawerTab] = useState<DrawerTab | null>(null);
+  const [requestedSettingsCategory, setRequestedSettingsCategory] =
+    useState<SettingsCategory | null>(null);
 
   const [modal, setModal] = useState<ModalState>(null);
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
@@ -263,6 +332,8 @@ export default function App() {
   playerColorRef.current = playerColor;
   const playerGenderRef = useRef(playerGender);
   playerGenderRef.current = playerGender;
+  const playerSkinColorRef = useRef(playerSkinColor);
+  playerSkinColorRef.current = playerSkinColor;
   const likedProjectsRef = useRef(likedProjects);
   likedProjectsRef.current = likedProjects;
   const authUserRef = useRef<User | null>(authUser);
@@ -323,48 +394,257 @@ export default function App() {
     }
   }, [activitiesOpen, mpSnapshot.chat.length]);
 
-  // Automatically release Pointer Lock whenever any menu, drawer, or modal opens
+  const hasOverlayOpen =
+    introActive ||
+    activitiesOpen ||
+    adminModalOpen ||
+    footballModalOpen ||
+    joinModalOpen ||
+    shareOpen ||
+    presentationOpen ||
+    settingsOpen ||
+    controlsGuideOpen ||
+    spotifyExpanded ||
+    modal !== null ||
+    capturedPhotoUrl !== null;
+
+  // Automatically release Pointer Lock & block stray gameplay keys whenever any overlay/menu is open
   useEffect(() => {
-    if (
-      activitiesOpen ||
-      adminModalOpen ||
-      footballModalOpen ||
-      joinModalOpen ||
-      shareOpen ||
-      presentationOpen ||
-      settingsOpen ||
-      modal !== null ||
-      capturedPhotoUrl !== null
-    ) {
+    engineRef.current?.setInputBlocked(hasOverlayOpen);
+    if (hasOverlayOpen) {
       engineRef.current?.exitPointerLock();
     }
+  }, [hasOverlayOpen]);
+
+  // Show Chromebook controls guide panel once on first entry into 1st-person gameplay
+  useEffect(() => {
+    if (
+      introActive ||
+      isMobileTouch ||
+      hud.phase !== 'play' ||
+      hud.mode !== 'e' ||
+      controlsGuideAutoShownRef.current
+    ) {
+      return;
+    }
+    controlsGuideAutoShownRef.current = true;
+    try {
+      if (localStorage.getItem(CONTROLS_GUIDE_SEEN_KEY) !== '1') {
+        setControlsGuideOpen(true);
+      }
+    } catch {
+      setControlsGuideOpen(true);
+    }
+  }, [introActive, isMobileTouch, hud.phase, hud.mode]);
+
+  // Global ESC key handler: close active overlay/modal first, or toggle game Menu during play
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Escape' || e.repeat || introActive) return;
+      if (performance.now() - lastPointerLockEscapeAtRef.current < 180) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = (activeEl?.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        activeEl?.blur();
+        return;
+      }
+      if (capturedPhotoUrl !== null) {
+        setCapturedPhotoUrl(null);
+        return;
+      }
+      if (modal !== null) {
+        setModal(null);
+        return;
+      }
+      if (footballModalOpen) {
+        setFootballModalOpen(false);
+        return;
+      }
+      if (adminModalOpen) {
+        setAdminModalOpen(false);
+        return;
+      }
+      if (shareOpen) {
+        setShareOpen(false);
+        return;
+      }
+      if (settingsOpen) {
+        setSettingsOpen(false);
+        return;
+      }
+      if (presentationOpen) {
+        setPresentationAutoPlay(false);
+        setPresentationOpen(false);
+        return;
+      }
+      if (controlsGuideOpen) {
+        setControlsGuideOpen(false);
+        return;
+      }
+      if (spotifyExpanded) {
+        setSpotifyExpanded(false);
+        return;
+      }
+      if (activitiesOpen) {
+        setActivitiesOpen(false);
+        return;
+      }
+      if (hudRef.current.phase === 'play' && !hudRef.current.photoMode && !hudRef.current.isReacting) {
+        engineRef.current?.exitPointerLock();
+        setActivitiesOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    activitiesOpen,
-    adminModalOpen,
-    footballModalOpen,
-    joinModalOpen,
-    shareOpen,
-    presentationOpen,
-    settingsOpen,
-    modal,
+    introActive,
     capturedPhotoUrl,
+    modal,
+    footballModalOpen,
+    adminModalOpen,
+    shareOpen,
+    settingsOpen,
+    presentationOpen,
+    controlsGuideOpen,
+    spotifyExpanded,
+    activitiesOpen,
   ]);
 
+  const lastTouchAtRef = useRef<number>(0);
+  const preferredModalityRef = useRef<'auto' | 'mouse' | 'touch'>('auto');
+
   useEffect(() => {
+    const GAMEPLAY_PC_KEYS = new Set([
+      'KeyW',
+      'KeyA',
+      'KeyS',
+      'KeyD',
+      'ArrowUp',
+      'ArrowDown',
+      'ArrowLeft',
+      'ArrowRight',
+      'Space',
+      'ShiftLeft',
+      'ShiftRight',
+      'KeyE',
+      'KeyF',
+      'KeyZ',
+      'KeyV',
+      'KeyQ',
+      'KeyR',
+      'KeyC',
+      'KeyB',
+      'KeyP',
+      'KeyG',
+    ]);
+
     const syncOrientation = () => {
       setIsLandscape(window.innerWidth > window.innerHeight);
-      setIsMobileTouch(detectTouchControls());
+      if (preferredModalityRef.current === 'auto') {
+        setIsMobileTouch(detectTouchControls());
+      }
       engineRef.current?.refreshLayout();
     };
+
+    const onMediaChange = () => {
+      preferredModalityRef.current = 'auto';
+      setIsMobileTouch(detectTouchControls());
+    };
+
+    const onPointerInput = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchAtRef.current = performance.now();
+        // Only switch to touch HUD on actual touch-first / non-desktop-fine devices
+        const ua = navigator.userAgent || '';
+        const finePrimary = window.matchMedia?.('(pointer: fine)').matches ?? false;
+        if (!finePrimary && !/Windows NT|CrOS/i.test(ua)) {
+          preferredModalityRef.current = 'touch';
+          setIsMobileTouch(true);
+        }
+      } else if (e.pointerType === 'mouse' && e.isPrimary) {
+        // Ignore synthetic mouse events fired right after a finger tap on mobile
+        if (performance.now() - lastTouchAtRef.current < 1200) return;
+        if (preferredModalityRef.current !== 'mouse') {
+          preferredModalityRef.current = 'mouse';
+          setIsMobileTouch(false);
+        }
+      }
+    };
+
+    const onKeyInput = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = (activeEl?.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+        return;
+      }
+      if (GAMEPLAY_PC_KEYS.has(e.code)) {
+        if (preferredModalityRef.current !== 'mouse') {
+          preferredModalityRef.current = 'mouse';
+          setIsMobileTouch(false);
+        }
+      }
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        hudRef.current.phase !== 'play' ||
+        hudRef.current.mode !== 'e' ||
+        introActive ||
+        activitiesOpen ||
+        modal !== null ||
+        adminModalOpen ||
+        footballModalOpen ||
+        shareOpen ||
+        settingsOpen ||
+        presentationOpen ||
+        controlsGuideOpen ||
+        capturedPhotoUrl !== null
+      ) {
+        return;
+      }
+      if (e.code === 'KeyB' && hudRef.current.hasSpray && !hudRef.current.photoMode) {
+        engineRef.current?.setSprayActive(!hudRef.current.sprayActive);
+      } else if (e.code === 'KeyP') {
+        const next = !hudRef.current.photoMode;
+        engineRef.current?.setPhotoMode(next);
+        if (next) showToast('Modo foto ativo · arraste para girar.');
+      } else if (e.code === 'KeyG' && !hudRef.current.photoMode) {
+        mpRef.current?.sendPose('thumbsup', '');
+        engineRef.current?.showLocalPose('thumbsup', '');
+      }
+    };
+
+    const mqCoarse = window.matchMedia?.('(pointer: coarse)');
+    const mqFine = window.matchMedia?.('(pointer: fine)');
+    mqCoarse?.addEventListener?.('change', onMediaChange);
+    mqFine?.addEventListener?.('change', onMediaChange);
+    window.addEventListener('pointerdown', onPointerInput, { passive: true });
+    window.addEventListener('pointermove', onPointerInput, { passive: true });
+    window.addEventListener('keydown', onKeyInput);
     window.addEventListener('resize', syncOrientation);
     window.addEventListener('orientationchange', syncOrientation);
     window.visualViewport?.addEventListener('resize', syncOrientation);
     return () => {
+      mqCoarse?.removeEventListener?.('change', onMediaChange);
+      mqFine?.removeEventListener?.('change', onMediaChange);
+      window.removeEventListener('pointerdown', onPointerInput);
+      window.removeEventListener('pointermove', onPointerInput);
+      window.removeEventListener('keydown', onKeyInput);
       window.removeEventListener('resize', syncOrientation);
       window.removeEventListener('orientationchange', syncOrientation);
       window.visualViewport?.removeEventListener('resize', syncOrientation);
     };
-  }, []);
+  }, [
+    introActive,
+    activitiesOpen,
+    modal,
+    adminModalOpen,
+    footballModalOpen,
+    shareOpen,
+    settingsOpen,
+    presentationOpen,
+    controlsGuideOpen,
+    capturedPhotoUrl,
+    showToast,
+  ]);
 
   // Mount Three.js engine once
   useEffect(() => {
@@ -374,6 +654,10 @@ export default function App() {
     const engine = new HortaEngine(container, {
       onHudUpdate: (nextHud) => setHud(nextHud),
       onToast: (msg) => showToast(msg),
+      onPointerLockEscaped: () => {
+        lastPointerLockEscapeAtRef.current = performance.now();
+        setActivitiesOpen(true);
+      },
       onTourCaptionChange: (text, idx, total) => {
         setTourCaption(text);
         setTourIndex(idx);
@@ -414,6 +698,13 @@ export default function App() {
         setActivitiesOpen(false);
         setFootballModalCourt(courtIndex);
         setFootballModalOpen(true);
+      },
+      onOpenProerd: () => {
+        setActivitiesOpen(false);
+        setModal({
+          type: 'proerd',
+          pledged: engineRef.current?.isProerdPledged() ?? false,
+        });
       },
       onArriveTourStop: (stopIndex) => {
         setActivitiesOpen(false);
@@ -616,6 +907,19 @@ export default function App() {
         onAdminWorldSync: (world) => {
           setRainOn(world.rain);
           engineRef.current?.applyAdminWorld(world);
+          const incoming = world.roomMusic ?? null;
+          const nextId = incoming?.id ?? null;
+          if (nextId !== lastRoomMusicIdRef.current) {
+            lastRoomMusicIdRef.current = nextId;
+            if (incoming) {
+              setDismissedRoomMusicId(null);
+              setLocalAdminMusic(null);
+              setSpotifyExpanded(true);
+              showToast(`DJ ${incoming.setBy}: ${incoming.title}`);
+            } else {
+              setDismissedRoomMusicId(null);
+            }
+          }
         },
         onAdminGranted: () => {
           engineRef.current?.setAdminGranted(true);
@@ -714,6 +1018,7 @@ export default function App() {
           engineRef.current?.setLocalProfile({
             name: chosenName,
             color: chosenColor,
+            skinColor: playerSkinColorRef.current,
             gender: chosenGender,
           });
           engineRef.current?.applyCloudUserProgress({
@@ -1158,13 +1463,29 @@ export default function App() {
     showToast(`Desafio da composteira concluído! +${bonus} pts`);
   };
 
-  const handleUpdateProfile = (nextName: string, nextColor: string, nextGender: AvatarGender) => {
+  const persistSkinColor = (hex: string) => {
+    try {
+      localStorage.setItem('horta_player_skin', hex);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleUpdateProfile = (
+    nextName: string,
+    nextColor: string,
+    nextGender: AvatarGender,
+    nextSkinColor: string = playerSkinColorRef.current
+  ) => {
     setPlayerName(nextName);
     setPlayerColor(nextColor);
     setPlayerGender(nextGender);
+    setPlayerSkinColor(nextSkinColor);
+    persistSkinColor(nextSkinColor);
     engineRef.current?.setLocalProfile({
       name: nextName,
       color: nextColor,
+      skinColor: nextSkinColor,
       gender: nextGender,
     });
     mpRef.current?.sendProfile({
@@ -1184,12 +1505,15 @@ export default function App() {
   const handleVisitorJoin = (opts: {
     name: string;
     color: string;
+    skinColor: string;
     gender: AvatarGender;
     startTour: boolean;
   }) => {
     const switching = joined;
     setPlayerName(opts.name);
     setPlayerColor(opts.color);
+    setPlayerSkinColor(opts.skinColor);
+    persistSkinColor(opts.skinColor);
     setPlayerGender(opts.gender);
     setJoinModalOpen(false);
     setPresentationOpen(false);
@@ -1198,6 +1522,7 @@ export default function App() {
     engineRef.current?.setLocalProfile({
       name: opts.name,
       color: opts.color,
+      skinColor: opts.skinColor,
       gender: opts.gender,
     });
 
@@ -1235,15 +1560,15 @@ export default function App() {
     engineRef.current?.showLocalPose(pose, bubble);
   };
 
-  const handleTogglePhotoMode = () => {
-    const next = !hud.photoMode;
+  const handleTogglePhotoMode = useCallback(() => {
+    const next = !hudRef.current.photoMode;
     setPresentationOpen(false);
     setActivitiesOpen(false);
     engineRef.current?.setPhotoMode(next);
     if (next) {
       showToast('Arraste para girar a câmera e tirar foto.');
     }
-  };
+  }, [showToast]);
 
   const handleCapturePhoto = () => {
     const url = engineRef.current?.capturePhoto();
@@ -1252,25 +1577,69 @@ export default function App() {
       return;
     }
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-    triggerImageDownload(url, `horta-escolar-3d-${stamp}.png`);
+    triggerImageDownload(url, `cultivando-o-futuro-${stamp}.png`);
     setCapturedPhotoUrl(url);
     showToast('Foto salva!');
   };
 
-  const handleSelectSoundTrack = (track: SoundTrackId) => {
-    setSoundTrack(track);
-    setSoundMuted(false);
-    engineRef.current?.setSoundMuted(false);
-    engineRef.current?.setSoundTrack(track);
-    engineRef.current?.unlockAudio();
+  const handleChangeAudioSettings = (patch: Partial<AudioSettings>) => {
+    const updated =
+      engineRef.current?.setAudioSettings(patch) ?? {
+        ...audioSettings,
+        ...patch,
+      };
+    setAudioSettings(updated);
+    if (!updated.muted) {
+      engineRef.current?.unlockAudio();
+    }
   };
 
-  const handleToggleSoundMute = () => {
-    const next = !soundMuted;
-    setSoundMuted(next);
-    engineRef.current?.setSoundMuted(next);
-    if (!next) {
-      engineRef.current?.unlockAudio();
+  const handleTestSfx = () => {
+    engineRef.current?.unlockAudio();
+    engineRef.current?.playUiClick();
+  };
+
+  const handleStopSpotify = () => {
+    setLocalAdminMusic(null);
+    if (mpSnapshot.adminWorld.roomMusic?.id) {
+      setDismissedRoomMusicId(mpSnapshot.adminWorld.roomMusic.id);
+    }
+    setSpotifyExpanded(false);
+    showToast('Player de música fechado');
+  };
+
+  const handleAdminSetMusic = (
+    draft: AdminMusicDraft | null,
+    broadcastToRoom: boolean
+  ) => {
+    if (!hudRef.current.isAdmin) return;
+    if (draft === null) {
+      setLocalAdminMusic(null);
+      setSpotifyExpanded(false);
+      if (broadcastToRoom) {
+        mpRef.current?.sendAdminAction('set_music', { music: null });
+        showToast('Música da sala parada para todos.');
+      }
+      return;
+    }
+
+    setDismissedRoomMusicId(null);
+
+    if (broadcastToRoom) {
+      setLocalAdminMusic(null);
+      mpRef.current?.sendAdminAction('set_music', { music: draft });
+      setSpotifyExpanded(true);
+      showToast(`Tocando para toda a sala: ${draft.title}`);
+    } else {
+      const solo: RoomMusicState = {
+        ...draft,
+        id: `solo_${Date.now().toString(36)}`,
+        setBy: playerNameRef.current.trim() || 'ADM',
+        setAt: Date.now(),
+      };
+      setLocalAdminMusic(solo);
+      setSpotifyExpanded(true);
+      showToast(`Tocando só para você: ${draft.title}`);
     }
   };
 
@@ -1434,49 +1803,80 @@ export default function App() {
         </div>
       )}
 
-      {/* Start Screen, Settings, Screen Fade Curtain & Cinematic Tour Caption */}
+      {/* Cinematic Animated Opening Presentation over the real 3D world */}
+      <PresentationManager
+        active={introActive}
+        engineRef={engineRef}
+        initialMuted={soundMuted}
+        restoreRoofVisible={telhadoVisible}
+        restoreSombriteVisible={sombriteVisible}
+        restoreLabelsVisible={labelsVisible}
+        onComplete={() => setIntroActive(false)}
+      />
+
+      {/* Clean Botanical Start Screen (CULTIVANDO O FUTURO), Gear Settings & Tour Curtain */}
       <StartOverlay
         phase={hud.phase}
+        hiddenByIntro={introActive}
         joinModalOpen={joinModalOpen}
         settingsOpen={settingsOpen}
         curtainDark={curtainDark}
-        roomId={roomId}
         tourCaption={tourCaption}
         tourIndex={tourIndex}
         tourTotal={tourTotal}
         qualityMode={hud.qualityMode}
         effectiveQuality={hud.effectiveQuality}
+        shadowsEnabled={hud.shadowsEnabled}
+        cameraSettings={hud.cameraSettings}
+        pointerLockSupported={hud.pointerLockSupported}
+        pointerLockFailed={hud.pointerLockFailed}
         dark={dark}
-        soundTrack={soundTrack}
-        soundMuted={soundMuted}
+        audioSettings={audioSettings}
         isMobileTouch={isMobileTouch}
         isLandscape={isLandscape}
-        cloudUserEmail={authUser?.email ?? null}
         onPressPlay={() => {
           engineRef.current?.unlockAudio();
+          engineRef.current?.playUiClick();
           setJoinModalOpen(true);
         }}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onReplayIntro={() => {
+          setSettingsOpen(false);
+          setJoinModalOpen(false);
+          setSpotifyExpanded(false);
+          setIntroActive(true);
+        }}
+        onOpenSettings={() => {
+          engineRef.current?.unlockAudio();
+          engineRef.current?.playUiClick();
+          setSettingsOpen(true);
+        }}
         onCloseSettings={() => setSettingsOpen(false)}
         onSkipTour={() => engineRef.current?.skipTourToGate()}
         onChangeQualityMode={(mode: QualityMode) => engineRef.current?.setQualityMode(mode)}
+        onToggleShadows={(enabled: boolean) => engineRef.current?.setShadowsEnabled(enabled)}
+        onChangeCameraSettings={(patch: Partial<CameraSettings>) =>
+          engineRef.current?.setCameraSettings(patch)
+        }
+        onResetCameraSettings={() => {
+          engineRef.current?.resetCameraSettings();
+          showToast('Configurações de câmera restauradas.');
+        }}
         onToggleDark={() => setDark((d) => !d)}
-        onSelectSoundTrack={handleSelectSoundTrack}
-        onToggleSoundMute={handleToggleSoundMute}
+        onChangeAudioSettings={handleChangeAudioSettings}
+        onTestSfx={handleTestSfx}
+        onFullscreen={handleFullscreen}
         onRotateScreen={handleRotateScreen}
-        onSignInGoogle={handleSignInGoogle}
-        onSignOutGoogle={handleSignOutGoogle}
       />
 
-      {/* Always-visible compact Live Chat Feed + quick inline reply */}
+      {/* Live Chat Pill & Expandable Feed */}
       <LiveChatOverlay
-        visible={hud.phase === 'play' && !activitiesOpen}
+        visible={!introActive && hud.phase === 'play' && !activitiesOpen && !hud.photoMode}
         messages={mpSnapshot.chat}
         playersCount={mpSnapshot.players.length}
         onSendChat={(text) => mpRef.current?.sendChat(text)}
       />
 
-      {/* Ultra-Clean Top Bar (Only Menu + Conditional Admin + Unboxed 2s Area Title) */}
+      {/* Minimal Top HUD: Unboxed Area Banner, Admin & Menu Buttons */}
       <TopBar
         hud={hud}
         areaBanner={areaBanner}
@@ -1522,35 +1922,39 @@ export default function App() {
 
       {/* Personal Feedback Toast (Zero Spam: Own actions only, 1.7s) */}
       {toast && hud.phase === 'play' && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 pointer-events-none bg-[#1f3b26]/95 text-[#f5faef] px-4 py-2 rounded-xl text-xs font-semibold shadow-lg whitespace-nowrap max-w-[90vw] truncate">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 pointer-events-none bg-[#0b1b13]/95 text-[#f5efe2] border border-[#86efac]/45 px-4 py-2 rounded-xl text-xs font-semibold shadow-lg whitespace-nowrap max-w-[90vw] truncate">
           {toast}
         </div>
       )}
 
-      {/* Mini Presentation Slide Deck (opened from Menu drawer) */}
-      <PresentationCard
-        open={presentationOpen}
-        currentIndex={presentationIndex}
-        initialAutoPlay={presentationAutoPlay}
-        onSelectIndex={handleSelectShowcaseSpace}
-        onWalkHere={(x, z) => {
-          setPresentationAutoPlay(false);
-          setPresentationOpen(false);
-          engineRef.current?.teleportTo(x, z);
-        }}
-        onStartWalking={() => {
-          setPresentationAutoPlay(false);
-          setPresentationOpen(false);
-          engineRef.current?.setMode('e', true);
-        }}
-        onClose={() => {
-          setPresentationAutoPlay(false);
-          setPresentationOpen(false);
-        }}
-      />
+      {/* Mini Presentation Slide Deck (lazy-loaded on demand from Menu drawer) */}
+      {presentationOpen && (
+        <Suspense fallback={null}>
+          <PresentationCard
+            open={presentationOpen}
+            currentIndex={presentationIndex}
+            initialAutoPlay={presentationAutoPlay}
+            onSelectIndex={handleSelectShowcaseSpace}
+            onWalkHere={(x, z) => {
+              setPresentationAutoPlay(false);
+              setPresentationOpen(false);
+              engineRef.current?.teleportTo(x, z);
+            }}
+            onStartWalking={() => {
+              setPresentationAutoPlay(false);
+              setPresentationOpen(false);
+              engineRef.current?.setMode('e', true);
+            }}
+            onClose={() => {
+              setPresentationAutoPlay(false);
+              setPresentationOpen(false);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Bottom Dock (Only when in Mapa 3D Orbit Mode during play) */}
-      {hud.phase === 'play' && hud.mode === 'o' && (
+      {!introActive && hud.phase === 'play' && hud.mode === 'o' && (
         <ControlDock
           hud={hud}
           onCameraPreset={handleCameraPreset}
@@ -1561,9 +1965,9 @@ export default function App() {
         />
       )}
 
-      {/* Multi-Touch Explore Mode Controls */}
+      {/* Multi-Touch & Desktop First-Person HUD Controls */}
       <ExploreControls
-        visible={hud.phase === 'play' && hud.mode === 'e'}
+        visible={!introActive && hud.phase === 'play' && hud.mode === 'e'}
         showTouchControls={isMobileTouch}
         contextAction={hud.contextAction}
         hasSpray={hud.hasSpray}
@@ -1579,6 +1983,8 @@ export default function App() {
         sureGoalReady={hud.sureGoalReady}
         ownGoalAimed={hud.ownGoalAimed}
         pointerLocked={hud.pointerLocked}
+        touchpadGlideActive={hud.touchpadGlideActive}
+        sprinting={hud.sprinting}
         isSitting={hud.isSitting}
         footballTeam={hud.footballTeam}
         footballPosition={hud.footballPosition}
@@ -1589,6 +1995,7 @@ export default function App() {
         adminFly={hud.adminFly}
         onJoystickMove={(x, y) => engineRef.current?.setJoystick(x, y)}
         onJump={() => engineRef.current?.jump()}
+        onToggleSprint={() => engineRef.current?.toggleSprint()}
         onKickBall={(kickType) => engineRef.current?.kickNearestBall(kickType)}
         onGoalkeeperDive={(dir) => engineRef.current?.goalkeeperDive(dir)}
         onStandUp={() => engineRef.current?.standUp()}
@@ -1612,11 +2019,63 @@ export default function App() {
         onChangeSprayContinuous={(cont) => engineRef.current?.setSprayContinuous(cont)}
         onUndoSpray={() => engineRef.current?.undoLastSprayStroke()}
         onMobileSprayHold={(active) => engineRef.current?.setMobileSprayHold(active)}
-        onRequestPointerLock={() => engineRef.current?.requestPointerLock()}
         onTogglePhotoMode={handleTogglePhotoMode}
         onCapturePhoto={handleCapturePhoto}
         onFlipPhotoAngle={() => engineRef.current?.flipPhotoAngle()}
         onTapWorld={(x, y) => engineRef.current?.tapAtScreenPoint(x, y)}
+      />
+
+      {/* Chromebook / Desktop First-Person Controls Guide & Touchpad Capture Cue */}
+      <ControlsGuidePanel
+        visible={!introActive && !isMobileTouch && hud.phase === 'play' && hud.mode === 'e' && !hud.photoMode}
+        expanded={controlsGuideOpen}
+        pointerLocked={hud.pointerLocked}
+        touchpadGlideActive={hud.touchpadGlideActive}
+        pointerLockSupported={hud.pointerLockSupported}
+        pointerLockFailed={hud.pointerLockFailed}
+        hideCaptureHint={hasOverlayOpen || (hud.hasSpray && hud.sprayActive)}
+        onActivateCamera={() => {
+          setControlsGuideOpen(false);
+          try {
+            localStorage.setItem(CONTROLS_GUIDE_SEEN_KEY, '1');
+          } catch {
+            // Ignore
+          }
+          // Synchronously unblock input inside the real click gesture so Pointer Lock succeeds
+          engineRef.current?.setInputBlocked(false);
+          if (hudRef.current.pointerLockSupported && !hudRef.current.pointerLockFailed && hudRef.current.cameraSettings.pointerLockAuto) {
+            engineRef.current?.requestPointerLock();
+          } else {
+            engineRef.current?.setTouchpadGlideActive(true);
+          }
+        }}
+        onToggleGlideFallback={() => {
+          const next = !hudRef.current.touchpadGlideActive;
+          engineRef.current?.setInputBlocked(false);
+          engineRef.current?.setTouchpadGlideActive(next);
+          if (next) {
+            showToast('Deslize livre ativado. Pressione ESC para soltar.');
+          }
+        }}
+        onMinimize={() => setControlsGuideOpen(false)}
+        onDismissForever={() => {
+          setControlsGuideOpen(false);
+          try {
+            localStorage.setItem(CONTROLS_GUIDE_SEEN_KEY, '1');
+          } catch {
+            // Ignore
+          }
+        }}
+        onOpenExpanded={() => {
+          setActivitiesOpen(false);
+          setControlsGuideOpen(true);
+        }}
+        onOpenCameraSettings={() => {
+          setControlsGuideOpen(false);
+          setRequestedDrawerTab('ambiente');
+          setRequestedSettingsCategory('camera');
+          setActivitiesOpen(true);
+        }}
       />
 
       {/* Unified Menu Drawer */}
@@ -1630,6 +2089,12 @@ export default function App() {
         onToggleDark={() => setDark((d) => !d)}
         onModeChange={handleModeChange}
         onOpenPresentation={handleTogglePresentation}
+        onReplayIntro={() => {
+          setActivitiesOpen(false);
+          setPresentationOpen(false);
+          setSpotifyExpanded(false);
+          setIntroActive(true);
+        }}
         onChangeQualityMode={(mode: QualityMode) => {
           engineRef.current?.setQualityMode(mode);
           showToast(
@@ -1640,13 +2105,37 @@ export default function App() {
                 : 'Modo Bonito ativado'
           );
         }}
-        onChangeMouseSensitivity={(val) => engineRef.current?.setMouseSensitivity(val)}
-        onTogglePointerLockAuto={(enabled) => {
-          engineRef.current?.setPointerLockAuto(enabled);
-          showToast(enabled ? 'Mira travada ao clicar ligada.' : 'Mira travada desligada.');
+        onToggleShadows={(enabled: boolean) => {
+          engineRef.current?.setShadowsEnabled(enabled);
+          showToast(enabled ? 'Sombras 3D ativadas' : 'Sombras 3D desativadas');
         }}
+        onChangeCameraSettings={(patch: Partial<CameraSettings>) =>
+          engineRef.current?.setCameraSettings(patch)
+        }
+        onResetCameraSettings={() => {
+          engineRef.current?.resetCameraSettings();
+          showToast('Configurações de câmera restauradas.');
+        }}
+        onShowControlsGuide={() => setControlsGuideOpen(true)}
+        onResumeWithCamera={() => {
+          setActivitiesOpen(false);
+          engineRef.current?.setInputBlocked(false);
+          if (
+            hudRef.current.pointerLockSupported &&
+            !hudRef.current.pointerLockFailed &&
+            hudRef.current.cameraSettings.pointerLockAuto
+          ) {
+            engineRef.current?.requestPointerLock();
+          } else if (hudRef.current.cameraSettings.touchpadGlideFallback) {
+            engineRef.current?.setTouchpadGlideActive(true);
+          }
+        }}
+        audioSettings={audioSettings}
+        onChangeAudioSettings={handleChangeAudioSettings}
+        onTestSfx={handleTestSfx}
         playerName={playerName}
         playerColor={playerColor}
+        playerSkinColor={playerSkinColor}
         playerGender={playerGender}
         onUpdateProfile={handleUpdateProfile}
         onSwitchVisitor={handleOpenSwitchVisitor}
@@ -1658,10 +2147,28 @@ export default function App() {
           setRainOn(next);
           engineRef.current?.setRain(next);
         }}
-        soundTrack={soundTrack}
-        soundMuted={soundMuted}
-        onSelectSoundTrack={handleSelectSoundTrack}
-        onToggleSoundMute={handleToggleSoundMute}
+        activeRoomMusic={
+          localAdminMusic ||
+          (mpSnapshot.adminWorld.roomMusic &&
+          mpSnapshot.adminWorld.roomMusic.id !== dismissedRoomMusicId
+            ? mpSnapshot.adminWorld.roomMusic
+            : null)
+        }
+        onStopRoomMusic={handleStopSpotify}
+        onExpandRoomMusic={() => {
+          setSpotifyExpanded(true);
+          if (isMobileTouch) setActivitiesOpen(false);
+        }}
+        onOpenAdminMusic={() => {
+          setAdminInitialTab('musica');
+          setAdminModalOpen(true);
+        }}
+        requestedTab={requestedDrawerTab}
+        requestedSettingsCategory={requestedSettingsCategory}
+        onClearRequestedTab={() => {
+          setRequestedDrawerTab(null);
+          setRequestedSettingsCategory(null);
+        }}
         onStartTour={handleStartTour}
         onOpenPhotoMode={handleTogglePhotoMode}
         onOpenCertificate={() =>
@@ -1713,62 +2220,84 @@ export default function App() {
         onSaveCloudNow={handleSaveCloudNow}
       />
 
-      {/* Football Team & Position Picker Modal */}
-      <FootballModal
-        key={footballModalOpen ? `fb-${footballModalCourt}` : 'fb-closed'}
-        open={footballModalOpen}
-        initialCourt={footballModalCourt}
-        currentTeam={hud.footballTeam}
-        currentPosition={hud.footballPosition}
-        scores={hud.footballScores}
-        onConfirm={(courtIndex, team: FootballTeam, position: FootballPosition) => {
-          engineRef.current?.chooseFootballPosition(courtIndex, team, position);
-          setFootballModalOpen(false);
-        }}
-        onClose={() => setFootballModalOpen(false)}
-      />
+      {/* Football Team & Position Picker Modal (lazy-loaded) */}
+      {footballModalOpen && (
+        <Suspense fallback={null}>
+          <FootballModal
+            key={`fb-${footballModalCourt}`}
+            open={footballModalOpen}
+            initialCourt={footballModalCourt}
+            currentTeam={hud.footballTeam}
+            currentPosition={hud.footballPosition}
+            scores={hud.footballScores}
+            onConfirm={(courtIndex, team: FootballTeam, position: FootballPosition) => {
+              engineRef.current?.chooseFootballPosition(courtIndex, team, position);
+              setFootballModalOpen(false);
+            }}
+            onClose={() => setFootballModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      {/* Secret God-Mode DM Admin Panel */}
-      <AdminGodModal
-        open={adminModalOpen}
-        onClose={() => setAdminModalOpen(false)}
-        hud={hud}
-        adminWorld={mpSnapshot.adminWorld}
-        players={mpSnapshot.players}
-        selfId={mpSnapshot.selfId}
-        onToggleFly={() => engineRef.current?.setAdminFly(!hud.adminFly)}
-        onToggleNoclip={() => engineRef.current?.setAdminNoclip(!hud.adminNoclip)}
-        onToggleSuperJump={() => engineRef.current?.setAdminSuperJump(!hud.adminSuperJump)}
-        onToggleInvisible={() => engineRef.current?.setAdminInvisible(!hud.adminInvisible)}
-        onSetSpeed={(sp) => engineRef.current?.setAdminSpeed(sp)}
-        onSummonBall={(idx) => engineRef.current?.summonBall(idx)}
-        onAction={handleAdminAction}
-        onRunTest={(testId) => engineRef.current?.runAdminTest(testId)}
-        onTeleportTo={(x, z) => engineRef.current?.teleportTo(x, z)}
-      />
+      {/* Secret God-Mode DM Admin Panel (lazy-loaded) */}
+      {adminModalOpen && (
+        <Suspense fallback={null}>
+          <AdminGodModal
+            open={adminModalOpen}
+            initialTab={adminInitialTab}
+            onClose={() => setAdminModalOpen(false)}
+            hud={hud}
+            adminWorld={mpSnapshot.adminWorld}
+            players={mpSnapshot.players}
+            selfId={mpSnapshot.selfId}
+            getAdminToken={() => mpRef.current?.getAdminToken() ?? null}
+            onSetMusic={handleAdminSetMusic}
+            onToggleFly={() => engineRef.current?.setAdminFly(!hud.adminFly)}
+            onToggleNoclip={() => engineRef.current?.setAdminNoclip(!hud.adminNoclip)}
+            onToggleSuperJump={() => engineRef.current?.setAdminSuperJump(!hud.adminSuperJump)}
+            onToggleInvisible={() => engineRef.current?.setAdminInvisible(!hud.adminInvisible)}
+            onSetSpeed={(sp) => engineRef.current?.setAdminSpeed(sp)}
+            onSummonBall={(idx) => engineRef.current?.summonBall(idx)}
+            onAction={handleAdminAction}
+            onRunTest={(testId) => engineRef.current?.runAdminTest(testId)}
+            onTeleportTo={(x, z) => engineRef.current?.teleportTo(x, z)}
+          />
+        </Suspense>
+      )}
 
-      {/* Visitor / Student Setup Modal (opened when clicking PLAY or Switch) */}
+      {/* 2-Step Visitor / Student Setup Modal */}
       <StudentJoinModal
         open={joinModalOpen}
         canCancel={joined}
         role={role}
         roomId={roomId}
         initialColor={playerColor}
+        initialSkinColor={playerSkinColor}
         initialGender={playerGender}
+        onChangePreview={(nextColor, nextGender, nextSkinColor) => {
+          setPlayerColor(nextColor);
+          setPlayerGender(nextGender);
+          setPlayerSkinColor(nextSkinColor);
+          persistSkinColor(nextSkinColor);
+        }}
         onJoin={handleVisitorJoin}
         onCancel={() => setJoinModalOpen(false)}
       />
 
-      {/* Presenter Share Student Link Modal */}
-      <ShareStudentModal
-        open={shareOpen}
-        roomId={roomId}
-        onChangeRoomId={(nextRoom) => {
-          const cleaned = nextRoom || 'escola';
-          setRoute((prev) => ({ ...prev, roomId: cleaned }));
-        }}
-        onClose={() => setShareOpen(false)}
-      />
+      {/* Presenter Share Student Link Modal (lazy-loaded) */}
+      {shareOpen && (
+        <Suspense fallback={null}>
+          <ShareStudentModal
+            open={shareOpen}
+            roomId={roomId}
+            onChangeRoomId={(nextRoom) => {
+              const cleaned = nextRoom || 'escola';
+              setRoute((prev) => ({ ...prev, roomId: cleaned }));
+            }}
+            onClose={() => setShareOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Captured 3rd-Person Photo Preview & Download Modal */}
       {capturedPhotoUrl && (
@@ -1776,12 +2305,12 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Foto salva"
-          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#040c08]/72 flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-lg bg-[#fafcf6] dark:bg-[#182215] text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-2xl p-4 shadow-2xl space-y-3">
+          <div className="w-full max-w-lg bg-[#f5efe2] dark:bg-[#0b1b13] text-[#14251b] dark:text-[#f5efe2] border border-[#2d6a4f]/35 dark:border-[#d6ccb4]/35 rounded-2xl p-4 shadow-2xl space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-[var(--font-display)] font-bold text-base">
-                Foto da Horta Escolar 3D
+              <h3 className="font-[var(--font-display)] font-extrabold text-base">
+                Foto · Cultivando o Futuro
               </h3>
               <button
                 type="button"
@@ -1795,12 +2324,12 @@ export default function App() {
 
             <img
               src={capturedPhotoUrl}
-              alt="Foto em terceira pessoa na maquete da escola"
-              className="w-full rounded-xl border border-[#3f7a2a]/20 object-cover max-h-[58dvh]"
+              alt="Foto em terceira pessoa no projeto Cultivando o Futuro"
+              className="w-full rounded-xl border border-[#2d6a4f]/25 dark:border-[#d6ccb4]/25 object-cover max-h-[58dvh]"
             />
 
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <span className="text-xs opacity-75">
+              <span className="text-xs text-[#3b5244] dark:text-[#a7b5ab]">
                 Se não baixou sozinho, clique em Salvar no dispositivo.
               </span>
               <div className="flex items-center gap-2">
@@ -1808,9 +2337,9 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-                    triggerImageDownload(capturedPhotoUrl, `horta-escolar-3d-${stamp}.png`);
+                    triggerImageDownload(capturedPhotoUrl, `cultivando-o-futuro-${stamp}.png`);
                   }}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] hover:opacity-95 cursor-pointer"
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] cursor-pointer transition-colors"
                 >
                   <Download className="w-4 h-4" aria-hidden="true" />
                   <span>Salvar no dispositivo</span>
@@ -1818,7 +2347,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setCapturedPhotoUrl(null)}
-                  className="px-3 py-2 rounded-xl text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                  className="px-3 py-2 rounded-xl text-xs font-semibold border border-[#2d6a4f]/28 dark:border-[#d6ccb4]/28 hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
                 >
                   Fechar
                 </button>
@@ -1842,8 +2371,41 @@ export default function App() {
         onSetExhibitionImage={handleSetExhibitionImage}
         onCompostChallengeComplete={handleCompostChallengeComplete}
         onQuickCompostAdd={() => engineRef.current?.useCompost()}
+        onCompleteProerdPledge={() => {
+          const gained = engineRef.current?.completeProerdPledge();
+          setModal({ type: 'proerd', pledged: true });
+          if (gained) {
+            setToast('Compromisso PROERD firmado! +10 pontos');
+          }
+        }}
         onAnswerTour={handleAnswerTour}
         onNextTourStop={handleNextTourStop}
+      />
+
+      {/* Persistent Media Player Dock (Active only when Admin DJ sets link-based room music) */}
+      <SpotifyPlayerDock
+        station={null}
+        roomMusic={
+          localAdminMusic ||
+          (mpSnapshot.adminWorld.roomMusic &&
+          mpSnapshot.adminWorld.roomMusic.id !== dismissedRoomMusicId
+            ? mpSnapshot.adminWorld.roomMusic
+            : null)
+        }
+        expanded={spotifyExpanded}
+        hideChip={introActive || hud.photoMode || hud.phase === 'tour' || hud.phase === 'gate'}
+        onSetExpanded={setSpotifyExpanded}
+        onPrevStation={() => undefined}
+        onNextStation={() => undefined}
+        onOpenCatalog={() => {
+          setModal(null);
+          setAdminModalOpen(false);
+          setRequestedDrawerTab('ambiente');
+          setRequestedSettingsCategory('audio');
+          setActivitiesOpen(true);
+          if (isMobileTouch) setSpotifyExpanded(false);
+        }}
+        onClose={handleStopSpotify}
       />
 
       {/* Fullscreen GOL! Celebration with Flying Letters */}

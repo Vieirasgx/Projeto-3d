@@ -102,6 +102,7 @@ const DEFAULT_ADMIN_WORLD: AdminWorldState = {
   chalkboardText: 'Horta Escolar 3D\nBem-vindos à nossa escola!',
   announcement: '',
   announcementAt: 0,
+  roomMusic: null,
 };
 
 export class MultiplayerClient {
@@ -118,6 +119,7 @@ export class MultiplayerClient {
 
   private selfId: string | null = null;
   private isAdmin = false;
+  private adminToken: string | null = null;
   private connected = false;
   private players = new Map<string, MultiplayerPlayer>();
   private gardenHealth = 68;
@@ -474,6 +476,10 @@ export class MultiplayerClient {
 
       case 'admin:granted': {
         this.isAdmin = true;
+        this.adminToken =
+          typeof msg.adminToken === 'string' && /^[a-f0-9]{64}$/i.test(msg.adminToken)
+            ? msg.adminToken
+            : null;
         this.handlers.onAdminGranted();
         this.emitSnapshot();
         break;
@@ -620,6 +626,10 @@ export class MultiplayerClient {
     return this.selfId;
   }
 
+  public getAdminToken(): string | null {
+    return this.adminToken;
+  }
+
   public sendProfile(opts: {
     name?: string;
     color?: string;
@@ -751,6 +761,7 @@ export class MultiplayerClient {
 
   public dispose() {
     this.closedManually = true;
+    this.adminToken = null;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

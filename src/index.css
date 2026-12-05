@@ -202,3 +202,497 @@ canvas {
   animation: saveLetterFly 2.15s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* ================================================================
+   Opening Presentation — Reusable Kinetic Text, Photo & FX Motion
+   Compositor-only transforms & opacity (zero backdrop-blur)
+   ================================================================ */
+
+@keyframes presCharBounce {
+  0% {
+    opacity: 0;
+    transform: translateY(34px) scale(0.55) rotate(-8deg);
+  }
+  52% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.16) rotate(3deg);
+  }
+  76% {
+    transform: translateY(4px) scale(0.95) rotate(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes presElastic {
+  0% {
+    opacity: 0;
+    transform: scale(0.28, 1.45) translateY(18px);
+  }
+  38% {
+    opacity: 1;
+    transform: scale(1.16, 0.86) translateY(-4px);
+  }
+  62% {
+    transform: scale(0.92, 1.08) translateY(2px);
+  }
+  82% {
+    transform: scale(1.04, 0.97) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1, 1) translateY(0);
+  }
+}
+
+@keyframes presSlideInLeft {
+  0% {
+    opacity: 0;
+    transform: translateX(-56px) skewX(6deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(6px) skewX(-1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) skewX(0);
+  }
+}
+
+@keyframes presSlideInRight {
+  0% {
+    opacity: 0;
+    transform: translateX(56px) skewX(-6deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(-6px) skewX(1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) skewX(0);
+  }
+}
+
+@keyframes presZoomIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.48);
+  }
+  68% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes presZoomOut {
+  0% {
+    opacity: 0;
+    transform: scale(1.62);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes presFadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes presGlitch {
+  0% {
+    opacity: 0;
+    transform: translate(-10px, 2px) skewX(-14deg);
+    text-shadow: 4px 0 #38bdf8, -4px 0 #facc15;
+  }
+  20% {
+    opacity: 1;
+    transform: translate(7px, -2px) skewX(10deg);
+    text-shadow: -4px 0 #22c55e, 4px 0 #38bdf8;
+  }
+  40% {
+    transform: translate(-5px, 1px) skewX(-7deg);
+    text-shadow: 3px 0 #facc15, -3px 0 #38bdf8;
+  }
+  60% {
+    transform: translate(3px, 0) skewX(3deg);
+    text-shadow: -2px 0 #4ade80, 2px 0 #38bdf8;
+  }
+  80% {
+    transform: translate(-1px, 0) skewX(0);
+    text-shadow: 1px 0 #38bdf8, -1px 0 #facc15;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) skewX(0);
+    text-shadow: 0 6px 26px rgba(2, 8, 20, 0.72);
+  }
+}
+
+@keyframes presPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.18) rotate(-5deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.14) rotate(1.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes presRotateIn {
+  0% {
+    opacity: 0;
+    transform: perspective(600px) rotateX(-55deg) rotateZ(-6deg) translateY(20px) scale(0.84);
+  }
+  68% {
+    opacity: 1;
+    transform: perspective(600px) rotateX(8deg) rotateZ(1deg) translateY(-2px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(600px) rotateX(0deg) rotateZ(0deg) translateY(0) scale(1);
+  }
+}
+
+@keyframes presWaveChar {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+@keyframes presShake {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: translateX(-7px) rotate(-2deg) scale(1.04);
+  }
+  36% {
+    transform: translateX(7px) rotate(2deg) scale(1.02);
+  }
+  54% {
+    transform: translateX(-4px) rotate(-1deg);
+  }
+  72% {
+    transform: translateX(4px) rotate(1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) rotate(0) scale(1);
+  }
+}
+
+@keyframes presSplitChar {
+  0% {
+    opacity: 0;
+    transform: translateX(var(--split-x, 0px)) translateY(var(--split-y, 0px)) scale(0.65);
+  }
+  70% {
+    opacity: 1;
+    transform: translateX(calc(var(--split-x, 0px) * -0.08)) translateY(0) scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0) translateY(0) scale(1);
+  }
+}
+
+@keyframes presStagger {
+  0% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes presBlurReveal {
+  0% {
+    opacity: 0;
+    filter: blur(12px);
+    transform: scale(1.08) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes presTitleSettle {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.09, 0.94);
+  }
+  65% {
+    transform: scale(0.96, 1.04);
+  }
+  100% {
+    transform: scale(1, 1);
+  }
+}
+
+@keyframes presCaretBlink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes presPhotoFloatA {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(var(--base-rot, -1.2deg));
+  }
+  50% {
+    transform: translateY(-6px) rotate(calc(var(--base-rot, -1.2deg) + 0.8deg));
+  }
+}
+
+@keyframes presPhotoFloatB {
+  0%,
+  100% {
+    transform: translateY(0px) rotate(var(--base-rot, 1.2deg));
+  }
+  50% {
+    transform: translateY(-7px) rotate(calc(var(--base-rot, 1.2deg) - 0.8deg));
+  }
+}
+
+@keyframes presSheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+@keyframes presCtaPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow: 0 12px 34px rgba(34, 197, 94, 0.45), 0 0 0 0 rgba(250, 204, 21, 0.48);
+  }
+  50% {
+    transform: scale(1.035);
+    box-shadow: 0 16px 44px rgba(56, 189, 248, 0.52), 0 0 0 12px rgba(250, 204, 21, 0);
+  }
+}
+
+@keyframes presBorderGlow {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes presLightCurtain {
+  0% {
+    opacity: 0;
+    transform: translateX(-110%) skewX(-12deg);
+  }
+  42% {
+    opacity: 0.92;
+    transform: translateX(0%) skewX(-12deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(115%) skewX(-12deg);
+  }
+}
+
+@keyframes presZoomFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  38% {
+    opacity: 0.88;
+    transform: scale(1.25);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.2);
+  }
+}
+
+@keyframes presDiagonalWipe {
+  0% {
+    opacity: 0;
+    transform: translate(110%, -110%) rotate(25deg) scale(2.2);
+  }
+  45% {
+    opacity: 0.9;
+    transform: translate(0%, 0%) rotate(25deg) scale(2.2);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-110%, 110%) rotate(25deg) scale(2.2);
+  }
+}
+
+@keyframes presSoftFlash {
+  0% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes presLeafFly {
+  0% {
+    opacity: 0;
+    transform: translate(-12vw, var(--ly, 0vh)) rotate(0deg) scale(0.7);
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(115vw, calc(var(--ly, 0vh) + var(--ldy, 18vh))) rotate(var(--lrot, 360deg)) scale(1.15);
+  }
+}
+
+.pres-anim-bounce {
+  animation: presCharBounce 0.62s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pres-anim-elastic {
+  animation: presElastic 0.78s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pres-anim-slide-left {
+  animation: presSlideInLeft 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-slide-right {
+  animation: presSlideInRight 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-zoom-in {
+  animation: presZoomIn 0.52s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-zoom-out {
+  animation: presZoomOut 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-fade-in {
+  animation: presFadeIn 0.55s ease-out both;
+}
+.pres-anim-glitch {
+  animation: presGlitch 0.56s steps(2, end) both;
+}
+.pres-anim-pop {
+  animation: presPop 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pres-anim-rotate-in {
+  animation: presRotateIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-wave {
+  animation: presWaveChar 1.9s ease-in-out infinite;
+}
+.pres-anim-shake {
+  animation: presShake 0.58s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pres-anim-split {
+  animation: presSplitChar 0.68s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-stagger {
+  animation: presStagger 0.48s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-anim-blur-reveal {
+  animation: presBlurReveal 0.68s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.pres-title-settle {
+  animation: presTitleSettle 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.pres-caret {
+  animation: presCaretBlink 0.72s step-end infinite;
+}
+.pres-photo-float-a {
+  animation: presPhotoFloatA 4.6s ease-in-out infinite;
+}
+.pres-photo-float-b {
+  animation: presPhotoFloatB 5.1s ease-in-out infinite;
+}
+.pres-sheen {
+  animation: presSheenSweep 2.4s ease-in-out infinite;
+}
+.pres-cta-pulse {
+  animation: presCtaPulse 2.1s ease-in-out infinite;
+}
+.pres-border-glow {
+  animation: presBorderGlow 2.4s ease-in-out infinite;
+}
+.pres-paused,
+.pres-paused * {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pres-anim-bounce,
+  .pres-anim-elastic,
+  .pres-anim-slide-left,
+  .pres-anim-slide-right,
+  .pres-anim-zoom-in,
+  .pres-anim-zoom-out,
+  .pres-anim-glitch,
+  .pres-anim-pop,
+  .pres-anim-rotate-in,
+  .pres-anim-wave,
+  .pres-anim-shake,
+  .pres-anim-split,
+  .pres-anim-stagger,
+  .pres-anim-blur-reveal,
+  .pres-title-settle,
+  .pres-photo-float-a,
+  .pres-photo-float-b,
+  .pres-sheen,
+  .pres-cta-pulse,
+  .pres-border-glow {
+    animation: presFadeIn 0.25s ease-out both !important;
+  }
+}

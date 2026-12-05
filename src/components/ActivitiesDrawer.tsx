@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -7,33 +7,28 @@ import {
   Circle,
   CircleDot,
   Cloud,
-  CloudRain,
   Compass,
-  Cpu,
   Crosshair,
+  Crown,
   Droplets,
   Footprints,
   GraduationCap,
   Link2,
   LogIn,
   LogOut,
-  Maximize2,
-  Moon,
-  Music,
   Paintbrush,
-  Presentation,
+  Palette,
+  Radio,
   Recycle,
-  RotateCw,
   Send,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Sprout,
-  Sun,
+  Square,
   Trophy,
   UserRoundPlus,
   Users,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -42,21 +37,25 @@ import {
 } from '../scene/cloudSync';
 import {
   AVATAR_COLORS,
+  AVATAR_SKIN_TONES,
   AvatarGender,
   AvatarPose,
+  DEFAULT_SKIN_COLOR,
   MISSIONS_LIST,
   NavMode,
   POIS,
   QUICK_GESTURES,
   QualityMode,
   RoleMode,
-  SOUNDTRACKS,
-  SoundTrackId,
+  RoomMusicState,
 } from '../scene/data';
 import { EngineHudState } from '../scene/HortaEngine';
+import { CameraSettings } from '../scene/cameraSettings';
+import { AudioSettings } from '../scene/soundEngine';
 import { MultiplayerSnapshot } from '../scene/MultiplayerClient';
+import { SettingsCategoriesPanel, SettingsCategory } from './SettingsCategoriesPanel';
 
-type DrawerTab = 'jogos' | 'turma' | 'ambiente';
+export type DrawerTab = 'jogos' | 'turma' | 'ambiente';
 
 interface ActivitiesDrawerProps {
   open: boolean;
@@ -68,22 +67,38 @@ interface ActivitiesDrawerProps {
   onToggleDark: () => void;
   onModeChange: (mode: NavMode) => void;
   onOpenPresentation: () => void;
+  onReplayIntro?: () => void;
   onChangeQualityMode: (mode: QualityMode) => void;
-  onChangeMouseSensitivity: (value: number) => void;
-  onTogglePointerLockAuto: (enabled: boolean) => void;
+  onToggleShadows: (enabled: boolean) => void;
+  onChangeCameraSettings: (patch: Partial<CameraSettings>) => void;
+  onResetCameraSettings: () => void;
+  onShowControlsGuide?: () => void;
+  onResumeWithCamera?: () => void;
+  audioSettings: AudioSettings;
+  onChangeAudioSettings: (patch: Partial<AudioSettings>) => void;
+  onTestSfx?: () => void;
   playerName: string;
   playerColor: string;
+  playerSkinColor?: string;
   playerGender: AvatarGender;
-  onUpdateProfile: (name: string, color: string, gender: AvatarGender) => void;
+  onUpdateProfile: (
+    name: string,
+    color: string,
+    gender: AvatarGender,
+    skinColor: string
+  ) => void;
   onSwitchVisitor: () => void;
   onSendChat: (text: string) => void;
   onSendPose: (pose: AvatarPose, bubble: string) => void;
   rainOn: boolean;
   onToggleRain: () => void;
-  soundTrack: SoundTrackId;
-  soundMuted: boolean;
-  onSelectSoundTrack: (track: SoundTrackId) => void;
-  onToggleSoundMute: () => void;
+  activeRoomMusic?: RoomMusicState | null;
+  onStopRoomMusic?: () => void;
+  onExpandRoomMusic?: () => void;
+  onOpenAdminMusic?: () => void;
+  requestedTab?: DrawerTab | null;
+  requestedSettingsCategory?: SettingsCategory | null;
+  onClearRequestedTab?: () => void;
   onStartTour: () => void;
   onOpenPhotoMode: () => void;
   onOpenCertificate: () => void;
@@ -118,11 +133,19 @@ export function ActivitiesDrawer({
   onToggleDark,
   onModeChange,
   onOpenPresentation,
+  onReplayIntro,
   onChangeQualityMode,
-  onChangeMouseSensitivity,
-  onTogglePointerLockAuto,
+  onToggleShadows,
+  onChangeCameraSettings,
+  onResetCameraSettings,
+  onShowControlsGuide,
+  onResumeWithCamera,
+  audioSettings,
+  onChangeAudioSettings,
+  onTestSfx,
   playerName,
   playerColor,
+  playerSkinColor = DEFAULT_SKIN_COLOR,
   playerGender,
   onUpdateProfile,
   onSwitchVisitor,
@@ -130,10 +153,13 @@ export function ActivitiesDrawer({
   onSendPose,
   rainOn,
   onToggleRain,
-  soundTrack,
-  soundMuted,
-  onSelectSoundTrack,
-  onToggleSoundMute,
+  activeRoomMusic,
+  onStopRoomMusic,
+  onExpandRoomMusic,
+  onOpenAdminMusic,
+  requestedTab,
+  requestedSettingsCategory,
+  onClearRequestedTab,
   onStartTour,
   onOpenPhotoMode,
   onOpenCertificate,
@@ -145,8 +171,8 @@ export function ActivitiesDrawer({
   onToggleSombrite,
   onToggleTelhado,
   onToggleLabels,
-  isMobileTouch,
-  isLandscape,
+  isMobileTouch = false,
+  isLandscape = false,
   onRotateScreen,
   onFullscreen,
   onTeleport,
@@ -158,7 +184,16 @@ export function ActivitiesDrawer({
   onSaveCloudNow,
 }: ActivitiesDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>('jogos');
+  const [settingsCat, setSettingsCat] = useState<SettingsCategory>('audio');
   const [chatText, setChatText] = useState('');
+
+  useEffect(() => {
+    if (open && (requestedTab || requestedSettingsCategory)) {
+      if (requestedTab) setTab(requestedTab);
+      if (requestedSettingsCategory) setSettingsCat(requestedSettingsCategory);
+      onClearRequestedTab?.();
+    }
+  }, [open, requestedTab, requestedSettingsCategory, onClearRequestedTab]);
 
   if (!open) return null;
 
@@ -166,70 +201,96 @@ export function ActivitiesDrawer({
   const mergedPodium = mergePodiumRankings(cloudPodiumEntries || [], mp.players);
   const top3 = mergedPodium.slice(0, 3);
   const allMissionsDone = hud.missions.length >= MISSIONS_LIST.length;
+  const isCustomColor = !AVATAR_COLORS.some(
+    (c) => c.toLowerCase() === playerColor.toLowerCase()
+  );
 
   return (
     <aside
-      aria-label="Menu da escola"
-      className="fixed right-3 top-[calc(3.75rem+env(safe-area-inset-top))] bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-30 w-[min(410px,calc(100vw-24px))] bg-[#fafcf6]/98 dark:bg-[#182215]/98 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+      aria-label="Menu Cultivando o Futuro"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed right-3 top-[calc(3.75rem+env(safe-area-inset-top))] bottom-[calc(0.75rem+env(safe-area-inset-bottom))] z-30 w-[min(410px,calc(100vw-24px))] bg-[#0b1b13] text-[#f5efe2] border border-[#d6ccb4]/35 rounded-2xl shadow-[0_18px_50px_rgba(3,10,6,0.78)] flex flex-col overflow-hidden"
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-        <div>
-          <h2 className="font-[var(--font-display)] font-bold text-base">
-            Menu da Escola
+      <div className="flex items-center justify-between px-4 py-3 border-b border-[#d6ccb4]/18 bg-[#0f2419]">
+        <div className="min-w-0">
+          <h2 className="font-[var(--font-display)] font-extrabold text-base text-[#f5efe2] tracking-tight truncate">
+            Cultivando o Futuro
           </h2>
-          <p className="text-[11px] opacity-75 tabular-nums">
+          <p className="text-[11px] text-[#86efac] font-medium tabular-nums truncate">
             Sala {mp.roomId} · {mp.players.length} na turma · {hud.score} pts
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fechar menu"
-          className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {!isMobileTouch && onResumeWithCamera && hud.mode === 'e' && !hud.photoMode && (
+            <button
+              type="button"
+              onClick={onResumeWithCamera}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-xl text-xs font-extrabold bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Crosshair className="w-3.5 h-3.5 text-[#86efac]" aria-hidden="true" />
+              <span>Continuar</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar menu"
+            className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#142e21] border border-[#d6ccb4]/28 text-[#f5efe2] hover:border-[#86efac]/60 hover:bg-[#1a3a2a] transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Segmented Tabs */}
-      <div className="px-4 pt-3">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#e6eedb] dark:bg-[#23321f] text-xs font-semibold">
+      {/* 3 Clean Segmented Tabs */}
+      <div className="px-3 pt-3">
+        <div
+          role="tablist"
+          aria-label="Seções do menu"
+          className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#08130d] border border-[#d6ccb4]/22 text-xs font-bold"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'jogos'}
             onClick={() => setTab('jogos')}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'jogos'
-                ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                : 'hover:bg-black/5 dark:hover:bg-white/5'
+                ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                : 'text-[#b7c4ba] hover:text-[#f5efe2] hover:bg-white/5 border border-transparent'
             }`}
           >
-            <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Pódio & Missões</span>
+            <Trophy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Pódio</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'turma'}
             onClick={() => setTab('turma')}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'turma'
-                ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                : 'hover:bg-black/5 dark:hover:bg-white/5'
+                ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                : 'text-[#b7c4ba] hover:text-[#f5efe2] hover:bg-white/5 border border-transparent'
             }`}
           >
-            <Users className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Turma & Chat</span>
+            <Users className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Turma</span>
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={tab === 'ambiente'}
             onClick={() => setTab('ambiente')}
-            className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
               tab === 'ambiente'
-                ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                : 'hover:bg-black/5 dark:hover:bg-white/5'
+                ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                : 'text-[#b7c4ba] hover:text-[#f5efe2] hover:bg-white/5 border border-transparent'
             }`}
           >
-            <Music className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Mapa & Tela</span>
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Config</span>
           </button>
         </div>
       </div>
@@ -241,7 +302,7 @@ export function ActivitiesDrawer({
             {/* Live Podium Top 3 */}
             <section className="space-y-2">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                   Pódio do Muro (Top 3)
                 </h3>
                 <button
@@ -250,7 +311,7 @@ export function ActivitiesDrawer({
                     onTeleport(14.5, 44.5);
                     onClose();
                   }}
-                  className="text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a] hover:underline cursor-pointer"
+                  className="text-xs font-bold text-[#86efac] hover:underline cursor-pointer"
                 >
                   Ver pódio 3D
                 </button>
@@ -262,19 +323,23 @@ export function ActivitiesDrawer({
                   return (
                     <div
                       key={rankIdx}
-                      className={`rounded-xl p-2 border ${
+                      className={`rounded-xl p-2.5 border ${
                         rankIdx === 0
-                          ? 'bg-[#fef3c7]/70 dark:bg-[#3f3112]/70 border-[#f59e0b]/50'
-                          : 'bg-black/[0.03] dark:bg-white/[0.04] border-transparent'
+                          ? 'bg-[#241e0d] border-[#e9c46a]/65 text-[#f5efe2]'
+                          : 'bg-[#0d1f16] border-[#d6ccb4]/22 text-[#e6e0d0]'
                       }`}
                     >
-                      <div className="font-[var(--font-mono)] font-bold text-xs opacity-75">
+                      <div
+                        className={`font-[var(--font-mono)] font-bold text-xs ${
+                          rankIdx === 0 ? 'text-[#e9c46a]' : 'text-[#a7b5ab]'
+                        }`}
+                      >
                         {medalLabel}
                       </div>
                       {p ? (
                         <>
-                          <div className="font-bold truncate mt-0.5">{p.name}</div>
-                          <div className="font-[var(--font-mono)] text-[11px] opacity-80">
+                          <div className="font-bold truncate mt-0.5 text-[#f5efe2]">{p.name}</div>
+                          <div className="font-[var(--font-mono)] text-[11px] text-[#b7c4ba]">
                             {p.score} pts
                           </div>
                         </>
@@ -288,30 +353,30 @@ export function ActivitiesDrawer({
             </section>
 
             {/* Golden Seeds + Saúde Coletiva */}
-            <section className="space-y-3 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <div className="flex items-center justify-between text-xs bg-[#e6eedb]/80 dark:bg-[#23321f] px-3 py-2 rounded-xl">
-                <span className="font-semibold flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#d97706] dark:text-[#facc15]" />
+            <section className="space-y-3 pt-3 border-t border-[#d6ccb4]/16">
+              <div className="flex items-center justify-between text-xs bg-[#0d1f16] border border-[#d6ccb4]/22 px-3 py-2.5 rounded-xl">
+                <span className="font-semibold flex items-center gap-1.5 text-[#f5efe2]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#e9c46a]" />
                   Sementes douradas pela escola
                 </span>
-                <span className="font-[var(--font-mono)] font-bold tabular-nums">
+                <span className="font-[var(--font-mono)] font-bold tabular-nums text-[#e9c46a]">
                   {hud.seedsCollected}/{hud.totalSeeds}
                 </span>
               </div>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold flex items-center gap-1.5">
-                    <Droplets className="w-3.5 h-3.5 text-[#2f6fa8]" aria-hidden="true" />
+                  <span className="font-semibold flex items-center gap-1.5 text-[#e6e0d0]">
+                    <Droplets className="w-3.5 h-3.5 text-[#86efac]" aria-hidden="true" />
                     Hidratação da horta
                   </span>
-                  <span className="font-[var(--font-mono)] font-bold tabular-nums">
+                  <span className="font-[var(--font-mono)] font-bold tabular-nums text-[#86efac]">
                     {mp.gardenHealth}%
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-[#e6eedb] dark:bg-[#23321f] overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-[#08130d] border border-[#d6ccb4]/18 overflow-hidden">
                   <div
-                    className="h-full bg-[#3f7a2a] dark:bg-[#8fce6a] transition-all duration-300"
+                    className="h-full bg-[#4ade80] transition-all duration-300"
                     style={{ width: `${mp.gardenHealth}%` }}
                   />
                 </div>
@@ -319,30 +384,30 @@ export function ActivitiesDrawer({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold flex items-center gap-1.5">
-                    <Recycle className="w-3.5 h-3.5 text-[#8a5a2b]" aria-hidden="true" />
+                  <span className="font-semibold flex items-center gap-1.5 text-[#e6e0d0]">
+                    <Recycle className="w-3.5 h-3.5 text-[#e9c46a]" aria-hidden="true" />
                     Nível da composteira
                   </span>
-                  <span className="font-[var(--font-mono)] font-bold tabular-nums">
+                  <span className="font-[var(--font-mono)] font-bold tabular-nums text-[#e9c46a]">
                     {mp.compostLevel}%
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-[#e6eedb] dark:bg-[#23321f] overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-[#08130d] border border-[#d6ccb4]/18 overflow-hidden">
                   <div
-                    className="h-full bg-[#8a5a2b] dark:bg-[#d9a441] transition-all duration-300"
+                    className="h-full bg-[#e9c46a] transition-all duration-300"
                     style={{ width: `${mp.compostLevel}%` }}
                   />
                 </div>
               </div>
             </section>
 
-            {/* As 4 Missões */}
-            <section className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
+            {/* As Missões */}
+            <section className="space-y-2 pt-3 border-t border-[#d6ccb4]/16">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                   Missões da escola
                 </h3>
-                <span className="text-xs font-[var(--font-mono)] tabular-nums">
+                <span className="text-xs font-[var(--font-mono)] font-bold text-[#86efac] tabular-nums">
                   {hud.missions.length}/{MISSIONS_LIST.length}
                 </span>
               </div>
@@ -353,25 +418,25 @@ export function ActivitiesDrawer({
                   return (
                     <div
                       key={m.id}
-                      className={`flex items-start gap-2.5 p-2.5 rounded-xl text-xs ${
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl text-xs border ${
                         done
-                          ? 'bg-[#e6eedb] dark:bg-[#24361f]'
-                          : 'bg-black/[0.03] dark:bg-white/[0.04]'
+                          ? 'bg-[#123123] border-[#4ade80]/45'
+                          : 'bg-[#0d1f16] border-[#d6ccb4]/18'
                       }`}
                     >
                       {done ? (
-                        <CheckCircle2 className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a] shrink-0 mt-0.5" />
+                        <CheckCircle2 className="w-4 h-4 text-[#4ade80] shrink-0 mt-0.5" />
                       ) : (
-                        <Circle className="w-4 h-4 opacity-40 shrink-0 mt-0.5" />
+                        <Circle className="w-4 h-4 text-[#a7b5ab]/45 shrink-0 mt-0.5" />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold">{m.title}</span>
-                          <span className="font-[var(--font-mono)] text-[11px] opacity-75">
+                          <span className="font-bold text-[#f5efe2]">{m.title}</span>
+                          <span className="font-[var(--font-mono)] text-[11px] text-[#e9c46a]">
                             +{m.reward} pts
                           </span>
                         </div>
-                        <p className="opacity-75 mt-0.5 leading-snug">{m.description}</p>
+                        <p className="text-[#a7b5ab] mt-0.5 leading-snug">{m.description}</p>
                       </div>
                     </div>
                   );
@@ -385,7 +450,7 @@ export function ActivitiesDrawer({
                     onOpenCertificate();
                     onClose();
                   }}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold bg-[#d4a017] text-[#141d12] hover:opacity-95 cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-extrabold bg-[#e9c46a] text-[#102117] hover:bg-[#f1d17f] cursor-pointer"
                 >
                   <Award className="w-4 h-4" />
                   <span>Ver Certificado de Visitante</span>
@@ -393,10 +458,10 @@ export function ActivitiesDrawer({
               )}
             </section>
 
-            {/* Futebol & Atalhos */}
-            <section className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
+            {/* Atalhos Rápidos */}
+            <section className="space-y-2 pt-3 border-t border-[#d6ccb4]/16">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                   Atalhos rápidos
                 </h3>
                 {onOpenFootballModal && (
@@ -406,7 +471,7 @@ export function ActivitiesDrawer({
                       onOpenFootballModal(hud.activeCourt ?? 0);
                       onClose();
                     }}
-                    className="flex items-center gap-1 text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a] hover:underline cursor-pointer"
+                    className="flex items-center gap-1 text-xs font-bold text-[#86efac] hover:underline cursor-pointer"
                   >
                     <Shield className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Time/Posição</span>
@@ -414,103 +479,102 @@ export function ActivitiesDrawer({
                 )}
               </div>
               <div className="grid grid-cols-1 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTeleport(-6, -32);
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <CircleDot className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                    <span>Futebol · Quadra Coberta ({hud.footballScores.quadra[0]}x{hud.footballScores.quadra[1]})</span>
-                  </span>
-                  <span className="opacity-70">Ir</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTeleport(10.5, 4.2);
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <Recycle className="w-4 h-4 text-[#8a5a2b] dark:text-[#d9a441]" />
-                    <span>Horta & Desafio da Composteira</span>
-                  </span>
-                  <span className="opacity-70">Ir</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTeleport(-21.5, -5.0);
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                    <span>Salas Ampliadas & Exposição</span>
-                  </span>
-                  <span className="opacity-70">Ir</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTeleport(-19.2, -13.5);
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <Sprout className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                    <span>Adotar Pneus da Horta</span>
-                  </span>
-                  <span className="opacity-70">Ir</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTeleport(-20.7, 12.5);
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <Paintbrush className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                    <span>Pegar Spray e Pintar Muros</span>
-                  </span>
-                  <span className="opacity-70">Ir</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenPhotoMode();
-                    onClose();
-                  }}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#e6eedb]/80 dark:bg-[#23321f] hover:opacity-90 cursor-pointer text-left"
-                >
-                  <span className="flex items-center gap-2">
-                    <Camera className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                    <span>Foto em 3ª Pessoa</span>
-                  </span>
-                  <span className="opacity-70">Abrir</span>
-                </button>
+                {[
+                  {
+                    label: 'Espaço PROERD · Leão Daren',
+                    action: 'Ir',
+                    icon: Shield,
+                    iconColor: 'text-[#e9c46a]',
+                    onClick: () => {
+                      onTeleport(-8.2, 25.0);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: 'Horta & Desafio da Composteira',
+                    action: 'Ir',
+                    icon: Recycle,
+                    iconColor: 'text-[#4ade80]',
+                    onClick: () => {
+                      onTeleport(10.5, 4.2);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: `Futebol · Quadra Coberta (${hud.footballScores.quadra[0]}x${hud.footballScores.quadra[1]})`,
+                    action: 'Ir',
+                    icon: CircleDot,
+                    iconColor: 'text-[#86efac]',
+                    onClick: () => {
+                      onTeleport(-6, -32);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: 'Salas Ampliadas & Exposição',
+                    action: 'Ir',
+                    icon: BookOpen,
+                    iconColor: 'text-[#86efac]',
+                    onClick: () => {
+                      onTeleport(-21.5, -5.0);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: 'Adotar Pneus da Horta',
+                    action: 'Ir',
+                    icon: Sprout,
+                    iconColor: 'text-[#4ade80]',
+                    onClick: () => {
+                      onTeleport(-19.2, -13.5);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: 'Pegar Spray e Pintar Muros',
+                    action: 'Ir',
+                    icon: Paintbrush,
+                    iconColor: 'text-[#e9c46a]',
+                    onClick: () => {
+                      onTeleport(-20.7, 12.5);
+                      onClose();
+                    },
+                  },
+                  {
+                    label: 'Foto em 3ª Pessoa',
+                    action: 'Abrir',
+                    icon: Camera,
+                    iconColor: 'text-[#86efac]',
+                    onClick: () => {
+                      onOpenPhotoMode();
+                      onClose();
+                    },
+                  },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={item.onClick}
+                      className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#0d1f16] border border-[#d6ccb4]/18 hover:border-[#86efac]/50 hover:bg-[#132c1f] cursor-pointer text-left transition-colors"
+                    >
+                      <span className="flex items-center gap-2 text-[#f5efe2] min-w-0">
+                        <Icon className={`w-4 h-4 shrink-0 ${item.iconColor}`} />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      <span className="text-[#86efac] font-bold shrink-0 ml-2">{item.action}</span>
+                    </button>
+                  );
+                })}
 
                 <button
                   type="button"
                   onClick={onStartTour}
-                  className="flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] hover:opacity-95 cursor-pointer text-left"
+                  className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-extrabold bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/55 cursor-pointer text-left mt-1 transition-colors"
                 >
                   <span className="flex items-center gap-2">
-                    <GraduationCap className="w-4 h-4" />
+                    <GraduationCap className="w-4 h-4 text-[#e9c46a]" />
                     <span>Quiz Educativo (+50 pts)</span>
                   </span>
                   <span>Iniciar</span>
@@ -518,13 +582,13 @@ export function ActivitiesDrawer({
               </div>
             </section>
 
-            {/* Passaporte dos 9 Espaços */}
-            <section className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
+            {/* Passaporte dos Espaços */}
+            <section className="space-y-2 pt-3 border-t border-[#d6ccb4]/16">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                   Passaporte da escola
                 </h3>
-                <span className="text-xs font-[var(--font-mono)] tabular-nums">
+                <span className="text-xs font-[var(--font-mono)] font-bold text-[#86efac] tabular-nums">
                   {hud.stamps.length}/{POIS.length}
                 </span>
               </div>
@@ -539,19 +603,19 @@ export function ActivitiesDrawer({
                         onTeleport(poi.x, poi.z);
                         onClose();
                       }}
-                      className="flex items-center justify-between px-2.5 py-2 rounded-lg text-xs hover:bg-[#e6eedb] dark:hover:bg-[#23321f] transition-colors text-left cursor-pointer"
+                      className="flex items-center justify-between px-2.5 py-2 rounded-lg text-xs hover:bg-[#122b1e] transition-colors text-left cursor-pointer"
                     >
-                      <span className={found ? 'font-semibold' : 'opacity-75'}>{poi.name}</span>
+                      <span className={found ? 'font-bold text-[#f5efe2]' : 'text-[#c5d1c8]'}>
+                        {poi.name}
+                      </span>
                       <span className="flex items-center gap-1 text-[11px]">
                         {found ? (
                           <>
-                            <CheckCircle2 className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                            <span className="text-[#3f7a2a] dark:text-[#8fce6a] font-semibold">
-                              Visitado
-                            </span>
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#4ade80]" />
+                            <span className="text-[#4ade80] font-bold">Visitado</span>
                           </>
                         ) : (
-                          <span className="opacity-65">Ir</span>
+                          <span className="text-[#86efac]">Ir</span>
                         )}
                       </span>
                     </button>
@@ -566,17 +630,17 @@ export function ActivitiesDrawer({
           <>
             {/* Nuvem & Conta Google */}
             {(onSignInGoogle || onSignOutGoogle) && (
-              <section className="space-y-2 p-3 rounded-xl bg-[#e6eedb]/75 dark:bg-[#23321f] border border-[#3f7a2a]/20 dark:border-[#8fce6a]/20">
+              <section className="space-y-2 p-3 rounded-xl bg-[#0d1f16] border border-[#d6ccb4]/24">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold text-xs uppercase tracking-wider flex items-center gap-1.5">
-                    <Cloud className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" aria-hidden="true" />
-                    <span>Nuvem & Conta Google</span>
+                  <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a] flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-[#86efac]" aria-hidden="true" />
+                    <span>Nuvem e conta Google</span>
                   </h3>
                   {cloudUserEmail && onSignOutGoogle && (
                     <button
                       type="button"
                       onClick={onSignOutGoogle}
-                      className="flex items-center gap-1 text-[11px] font-semibold opacity-80 hover:opacity-100 cursor-pointer"
+                      className="flex items-center gap-1 text-[11px] font-bold text-[#a7b5ab] hover:text-[#f5efe2] cursor-pointer"
                     >
                       <LogOut className="w-3 h-3" aria-hidden="true" />
                       <span>Sair</span>
@@ -586,13 +650,13 @@ export function ActivitiesDrawer({
 
                 {cloudUserEmail ? (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs truncate opacity-85">{cloudUserEmail}</span>
+                    <span className="text-xs truncate text-[#e6e0d0]">{cloudUserEmail}</span>
                     {onSaveCloudNow && (
                       <button
                         type="button"
                         disabled={cloudSaving}
                         onClick={onSaveCloudNow}
-                        className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                        className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/45 disabled:opacity-50 cursor-pointer"
                       >
                         {cloudSaving ? 'Salvando...' : 'Salvar mapa'}
                       </button>
@@ -600,14 +664,14 @@ export function ActivitiesDrawer({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    <p className="text-[11px] opacity-80 leading-snug">
+                    <p className="text-[11px] text-[#a7b5ab] leading-snug">
                       Entre com Google para salvar spray dos muros, pneus adotados, pontos e o pódio na nuvem.
                     </p>
                     {onSignInGoogle && (
                       <button
                         type="button"
                         onClick={onSignInGoogle}
-                        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] hover:opacity-95 cursor-pointer"
+                        className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-extrabold bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/45 cursor-pointer"
                       >
                         <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Entrar com Google</span>
@@ -618,11 +682,11 @@ export function ActivitiesDrawer({
               </section>
             )}
 
-            {/* Seu Perfil */}
-            <section className="space-y-2.5 pt-1">
+            {/* Seu Perfil & Personalização do Avatar */}
+            <section className="space-y-3 pt-1">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
-                  Seu avatar 3D
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
+                  Seu personagem 3D
                 </h3>
                 <div className="flex items-center gap-3">
                   {role === 'apresentador' && onOpenShareStudent && (
@@ -632,94 +696,161 @@ export function ActivitiesDrawer({
                         onOpenShareStudent();
                         onClose();
                       }}
-                      className="flex items-center gap-1 text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a] hover:underline cursor-pointer whitespace-nowrap"
+                      className="flex items-center gap-1 text-xs font-bold text-[#86efac] hover:underline cursor-pointer whitespace-nowrap"
                     >
                       <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Link Alunos</span>
+                      <span>Link alunos</span>
                     </button>
                   )}
                   <button
                     type="button"
                     onClick={onSwitchVisitor}
-                    className="flex items-center gap-1 text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a] hover:underline cursor-pointer whitespace-nowrap"
+                    className="flex items-center gap-1 text-xs font-bold text-[#86efac] hover:underline cursor-pointer whitespace-nowrap"
                   >
                     <UserRoundPlus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Trocar pessoa</span>
                   </button>
                 </div>
               </div>
+
               <input
                 type="text"
                 value={playerName}
                 maxLength={18}
-                onChange={(e) => onUpdateProfile(e.target.value, playerColor, playerGender)}
+                onChange={(e) =>
+                  onUpdateProfile(e.target.value, playerColor, playerGender, playerSkinColor)
+                }
                 placeholder="Seu nome ou apelido"
-                className="w-full px-3 py-2 rounded-lg text-xs bg-transparent border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 focus:outline-none focus:border-[#3f7a2a] dark:focus:border-[#8fce6a]"
+                className="w-full px-3 py-2 rounded-xl text-xs text-[#f5efe2] placeholder:text-[#8ea094] bg-[#08130d] border border-[#d6ccb4]/28 focus:outline-none focus:border-[#86efac]"
               />
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#e6eedb] dark:bg-[#23321f] text-xs font-semibold">
+
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#08130d] border border-[#d6ccb4]/22 text-xs font-bold">
                 <button
                   type="button"
-                  onClick={() => onUpdateProfile(playerName, playerColor, 'masculino')}
-                  className={`py-1.5 rounded-md transition-colors cursor-pointer ${
+                  onClick={() =>
+                    onUpdateProfile(playerName, playerColor, 'masculino', playerSkinColor)
+                  }
+                  className={`py-1.5 rounded-lg transition-colors cursor-pointer ${
                     playerGender === 'masculino'
-                      ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                      ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                      : 'text-[#b7c4ba] hover:text-[#f5efe2] border border-transparent'
                   }`}
                 >
                   Masculino
                 </button>
                 <button
                   type="button"
-                  onClick={() => onUpdateProfile(playerName, playerColor, 'feminino')}
-                  className={`py-1.5 rounded-md transition-colors cursor-pointer ${
+                  onClick={() =>
+                    onUpdateProfile(playerName, playerColor, 'feminino', playerSkinColor)
+                  }
+                  className={`py-1.5 rounded-lg transition-colors cursor-pointer ${
                     playerGender === 'feminino'
-                      ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                      ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                      : 'text-[#b7c4ba] hover:text-[#f5efe2] border border-transparent'
                   }`}
                 >
                   Feminino
                 </button>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {AVATAR_COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-label={`Cor ${c}`}
-                    onClick={() => onUpdateProfile(playerName, c, playerGender)}
-                    style={{ backgroundColor: c }}
-                    className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
-                      playerColor.toLowerCase() === c.toLowerCase()
-                        ? 'ring-2 ring-offset-2 ring-[#3f7a2a] dark:ring-[#8fce6a] scale-110'
-                        : 'opacity-80 hover:opacity-100'
+
+              {/* Tom de pele */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-[#b7c4ba] block">
+                  Tom de pele
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {AVATAR_SKIN_TONES.map((tone) => (
+                    <button
+                      key={tone.hex}
+                      type="button"
+                      title={tone.label}
+                      aria-label={`Tom de pele ${tone.label}`}
+                      onClick={() =>
+                        onUpdateProfile(playerName, playerColor, playerGender, tone.hex)
+                      }
+                      style={{ backgroundColor: tone.hex }}
+                      className={`w-7 h-7 rounded-full cursor-pointer border border-white/25 transition-transform ${
+                        playerSkinColor.toLowerCase() === tone.hex.toLowerCase()
+                          ? 'ring-2 ring-offset-2 ring-offset-[#0b1b13] ring-[#86efac] scale-110'
+                          : 'opacity-85 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              {/* Cor da camiseta */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-semibold text-[#b7c4ba] block">
+                  Cor da camiseta
+                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {AVATAR_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`Cor ${c}`}
+                      onClick={() =>
+                        onUpdateProfile(playerName, c, playerGender, playerSkinColor)
+                      }
+                      style={{ backgroundColor: c }}
+                      className={`w-7 h-7 rounded-full cursor-pointer border border-white/25 transition-transform ${
+                        playerColor.toLowerCase() === c.toLowerCase()
+                          ? 'ring-2 ring-offset-2 ring-offset-[#0b1b13] ring-[#86efac] scale-110'
+                          : 'opacity-85 hover:opacity-100'
+                      }`}
+                    />
+                  ))}
+                  <label
+                    title="Cor personalizada"
+                    className={`relative w-7 h-7 rounded-full flex items-center justify-center cursor-pointer border border-[#d6ccb4]/55 bg-[#142e21] hover:scale-105 transition-transform ${
+                      isCustomColor
+                        ? 'ring-2 ring-offset-2 ring-offset-[#0b1b13] ring-[#86efac] scale-110'
+                        : ''
                     }`}
-                  />
-                ))}
+                    style={isCustomColor ? { backgroundColor: playerColor } : undefined}
+                  >
+                    <Palette className="w-3.5 h-3.5 text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]" />
+                    <input
+                      type="color"
+                      aria-label="Cor personalizada"
+                      value={/^#[0-9a-fA-F]{6}$/.test(playerColor) ? playerColor : '#2d6a4f'}
+                      onChange={(e) =>
+                        onUpdateProfile(playerName, e.target.value, playerGender, playerSkinColor)
+                      }
+                      className="sr-only"
+                    />
+                  </label>
+                </div>
               </div>
             </section>
 
             {/* Placar da Turma */}
-            <section className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
+            <section className="space-y-2 pt-3 border-t border-[#d6ccb4]/16">
               <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+                <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                   Placar ao vivo
                 </h3>
-                <span className="text-xs opacity-70 tabular-nums">{sortedPlayers.length} na sala</span>
+                <span className="text-xs text-[#86efac] tabular-nums">
+                  {sortedPlayers.length} na sala
+                </span>
               </div>
               <ol className="space-y-1.5 text-xs">
                 {sortedPlayers.map((p, idx) => (
                   <li
                     key={p.id}
-                    className={`flex items-center justify-between px-2.5 py-2 rounded-lg ${
+                    className={`flex items-center justify-between px-3 py-2 rounded-xl border ${
                       p.id === mp.selfId
-                        ? 'bg-[#e6eedb] dark:bg-[#24361f] font-semibold'
-                        : 'bg-black/[0.03] dark:bg-white/[0.04]'
+                        ? 'bg-[#143123] border-[#86efac]/55 font-bold text-[#f5efe2]'
+                        : 'bg-[#0d1f16] border-[#d6ccb4]/16 text-[#e6e0d0]'
                     }`}
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-[var(--font-mono)] opacity-60 w-4">{idx + 1}.</span>
+                      <span className="font-[var(--font-mono)] text-[#e9c46a] w-4">
+                        {idx + 1}.
+                      </span>
                       <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/30"
                         style={{ backgroundColor: p.color }}
                       />
                       <span className="truncate">
@@ -728,7 +859,7 @@ export function ActivitiesDrawer({
                         {p.id === mp.selfId ? ' (você)' : ''}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 font-[var(--font-mono)] tabular-nums shrink-0 text-[11px]">
+                    <div className="flex items-center gap-2 font-[var(--font-mono)] tabular-nums shrink-0 text-[11px] text-[#86efac]">
                       {p.goals > 0 && <span>{p.goals} gol</span>}
                       <span>{p.score} pts</span>
                     </div>
@@ -737,9 +868,9 @@ export function ActivitiesDrawer({
               </ol>
             </section>
 
-            {/* Chat da Turma (centralizado aqui para zero spam na tela) */}
-            <section className="space-y-2.5 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
+            {/* Chat da Turma */}
+            <section className="space-y-2.5 pt-3 border-t border-[#d6ccb4]/16">
+              <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
                 Gestos e chat da turma
               </h3>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -751,7 +882,7 @@ export function ActivitiesDrawer({
                       onSendPose(g.pose, '');
                       onClose();
                     }}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-85 text-xs font-semibold cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0d1f16] border border-[#d6ccb4]/24 hover:border-[#86efac] text-[#f5efe2] text-xs font-bold cursor-pointer transition-colors"
                   >
                     {g.label}
                   </button>
@@ -773,12 +904,12 @@ export function ActivitiesDrawer({
                   maxLength={80}
                   onChange={(e) => setChatText(e.target.value)}
                   placeholder="Enviar mensagem para a turma..."
-                  className="flex-1 min-w-0 px-3 py-2 rounded-lg text-xs bg-transparent border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 focus:outline-none focus:border-[#3f7a2a] dark:focus:border-[#8fce6a]"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl text-xs text-[#f5efe2] placeholder:text-[#8ea094] bg-[#08130d] border border-[#d6ccb4]/28 focus:outline-none focus:border-[#86efac]"
                 />
                 <button
                   type="submit"
                   aria-label="Enviar mensagem"
-                  className="px-3 py-2 min-h-[36px] rounded-lg bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] cursor-pointer"
+                  className="w-9 h-9 rounded-xl flex items-center justify-center bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/45 cursor-pointer shrink-0"
                 >
                   <Send className="w-3.5 h-3.5" />
                 </button>
@@ -786,17 +917,20 @@ export function ActivitiesDrawer({
 
               <div className="space-y-1.5 max-h-44 overflow-y-auto text-xs">
                 {mp.chat.length === 0 ? (
-                  <p className="opacity-60 text-xs">Nenhuma mensagem ainda.</p>
+                  <p className="text-[#9aa89e] text-xs">Nenhuma mensagem ainda.</p>
                 ) : (
                   [...mp.chat].reverse().map((m) => (
                     <div
                       key={m.id}
-                      className="px-2.5 py-1.5 rounded-lg bg-black/[0.03] dark:bg-white/[0.04]"
+                      className="px-3 py-1.5 rounded-xl bg-[#08130d] border border-[#d6ccb4]/14"
                     >
-                      <span className="font-semibold" style={{ color: m.color }}>
+                      <span
+                        className="font-bold"
+                        style={{ color: m.color === '#181a1f' ? '#86efac' : m.color }}
+                      >
                         {m.author}:
                       </span>{' '}
-                      <span>{m.text}</span>
+                      <span className="text-[#f5efe2]">{m.text}</span>
                     </div>
                   ))
                 )}
@@ -807,12 +941,12 @@ export function ActivitiesDrawer({
 
         {tab === 'ambiente' && (
           <section className="space-y-4">
-            {/* Modo Mapa 3D vs Andar + Slides */}
+            {/* Modo de Navegação (Andar vs Mapa 3D) */}
             <div className="space-y-2">
-              <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
-                Navegação e slides
+              <h3 className="font-bold text-[11px] uppercase tracking-wider text-[#e9c46a]">
+                Modo de visualização
               </h3>
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#e6eedb] dark:bg-[#23321f] text-xs font-semibold">
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#08130d] border border-[#d6ccb4]/22 text-xs font-bold">
                 <button
                   type="button"
                   onClick={() => {
@@ -821,12 +955,12 @@ export function ActivitiesDrawer({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors cursor-pointer ${
                     hud.mode === 'e'
-                      ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                      ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                      : 'text-[#b7c4ba] hover:text-[#f5efe2] border border-transparent'
                   }`}
                 >
                   <Footprints className="w-3.5 h-3.5" />
-                  <span>Andar</span>
+                  <span>Andar (1ª pessoa)</span>
                 </button>
                 <button
                   type="button"
@@ -836,264 +970,126 @@ export function ActivitiesDrawer({
                   }}
                   className={`flex items-center justify-center gap-1.5 py-2 rounded-lg transition-colors cursor-pointer ${
                     hud.mode === 'o'
-                      ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                      : 'hover:bg-black/5 dark:hover:bg-white/5'
+                      ? 'bg-[#2d6a4f] text-[#f5efe2] border border-[#86efac]/45'
+                      : 'text-[#b7c4ba] hover:text-[#f5efe2] border border-transparent'
                   }`}
                 >
                   <Compass className="w-3.5 h-3.5" />
                   <span>Mapa 3D</span>
                 </button>
               </div>
+            </div>
 
+            {/* Painel Unificado e Categorizado de Configurações (Áudio / Câmera / Gráficos + Avançado) */}
+            <SettingsCategoriesPanel
+              key={settingsCat}
+              initialCategory={settingsCat}
+              audioSettings={audioSettings}
+              onChangeAudioSettings={onChangeAudioSettings}
+              onTestSfx={onTestSfx}
+              cameraSettings={hud.cameraSettings}
+              isMobileTouch={isMobileTouch}
+              pointerLockSupported={hud.pointerLockSupported}
+              pointerLockFailed={hud.pointerLockFailed}
+              onChangeCameraSettings={onChangeCameraSettings}
+              onResetCameraSettings={onResetCameraSettings}
+              onShowControlsGuide={
+                onShowControlsGuide
+                  ? () => {
+                      onClose();
+                      onShowControlsGuide();
+                    }
+                  : undefined
+              }
+              qualityMode={hud.qualityMode}
+              effectiveQuality={hud.effectiveQuality}
+              shadowsEnabled={hud.shadowsEnabled}
+              onChangeQualityMode={onChangeQualityMode}
+              onToggleShadows={onToggleShadows}
+              dark={dark}
+              onToggleDark={onToggleDark}
+              rainOn={rainOn}
+              onToggleRain={onToggleRain}
+              isLandscape={isLandscape}
+              onRotateScreen={onRotateScreen}
+              onFullscreen={onFullscreen}
+              onReplayIntro={
+                onReplayIntro
+                  ? () => {
+                      onClose();
+                      onReplayIntro();
+                    }
+                  : undefined
+              }
+              onOpenPresentation={() => {
+                onClose();
+                onOpenPresentation();
+              }}
+              role={role}
+              sombriteVisible={sombriteVisible}
+              telhadoVisible={telhadoVisible}
+              labelsVisible={labelsVisible}
+              onToggleSombrite={onToggleSombrite}
+              onToggleTelhado={onToggleTelhado}
+              onToggleLabels={onToggleLabels}
+              compact
+            />
+
+            {/* Status opcional de música por link enviada pelo Administrador (DJ da sala) */}
+            {activeRoomMusic && (
+              <div className="rounded-xl bg-[#0d1f16] border border-[#86efac]/35 p-3 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-[10px] uppercase tracking-wider text-[#86efac] font-bold flex items-center gap-1">
+                    <Radio className="w-3 h-3" />
+                    Link da sala ({activeRoomMusic.setBy})
+                  </span>
+                  <span className="text-xs font-bold truncate block text-[#f5efe2]">
+                    {activeRoomMusic.title}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onExpandRoomMusic && (
+                    <button
+                      type="button"
+                      onClick={onExpandRoomMusic}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#2d6a4f] text-[#f5efe2] text-[11px] font-bold cursor-pointer hover:bg-[#388060]"
+                    >
+                      Mostrar
+                    </button>
+                  )}
+                  {onStopRoomMusic && (
+                    <button
+                      type="button"
+                      onClick={onStopRoomMusic}
+                      aria-label="Parar música da sala"
+                      className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-red-500/25 text-[#f5efe2] text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Square className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Atalho exclusivo de administrador para colocar música por link */}
+            {hud.isAdmin && onOpenAdminMusic && (
               <button
                 type="button"
                 onClick={() => {
-                  onOpenPresentation();
                   onClose();
+                  onOpenAdminMusic();
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-xs font-bold bg-[#e6eedb] dark:bg-[#23321f] hover:opacity-90 cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-extrabold bg-[#241e0d] text-[#f5efe2] border border-[#e9c46a]/55 hover:bg-[#2f2610] transition-colors cursor-pointer text-left"
               >
-                <Presentation className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                <span>Abrir apresentação em slides</span>
-              </button>
-            </div>
-
-            {/* Desempenho para Chromebook */}
-            <div className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75 flex items-center gap-1.5">
-                  <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Desempenho (Chromebook)</span>
-                </h3>
-                <span className="text-[11px] font-semibold text-[#3f7a2a] dark:text-[#8fce6a]">
-                  Ativo: {hud.effectiveQuality === 'leve' ? 'Modo Leve' : 'Modo Bonito'}
+                <span className="flex items-center gap-2 min-w-0">
+                  <Crown className="w-4 h-4 text-[#e9c46a] shrink-0" />
+                  <span className="truncate">Admin: colocar música por link</span>
                 </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#e6eedb] dark:bg-[#23321f] text-xs font-semibold">
-                {([
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'leve', label: 'Leve (FPS)' },
-                  { id: 'alto', label: 'Bonito' },
-                ] as { id: QualityMode; label: string }[]).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeQualityMode(opt.id)}
-                    className={`py-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                      hud.qualityMode === opt.id
-                        ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Câmera, Mouse e Mira Travada */}
-            <div className="space-y-2.5 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75 flex items-center gap-1.5">
-                  <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Sensibilidade da câmera</span>
-                </h3>
-                <div className="flex items-center gap-2">
-                  <span className="font-[var(--font-mono)] text-xs font-bold tabular-nums text-[#3f7a2a] dark:text-[#8fce6a]">
-                    {Math.round(hud.mouseSensitivity * 100)}%
-                  </span>
-                  {Math.abs(hud.mouseSensitivity - 1) > 0.01 && (
-                    <button
-                      type="button"
-                      onClick={() => onChangeMouseSensitivity(1.0)}
-                      className="text-[11px] font-semibold underline opacity-75 hover:opacity-100 cursor-pointer"
-                    >
-                      Padrão
-                    </button>
-                  )}
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0.25}
-                max={2.5}
-                step={0.05}
-                value={hud.mouseSensitivity}
-                aria-label="Sensibilidade do mouse e toque"
-                onChange={(e) => onChangeMouseSensitivity(Number(e.target.value))}
-                className="w-full accent-[#3f7a2a] dark:accent-[#8fce6a] cursor-pointer"
-              />
-              <div className="flex items-center justify-between text-[10px] opacity-60 font-medium">
-                <span>Lenta (25%)</span>
-                <span>Equilibrada (100%)</span>
-                <span>Rápida (250%)</span>
-              </div>
-
-              {!isMobileTouch && (
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">Mira travada ao clicar</div>
-                    <p className="text-[11px] opacity-70 leading-snug">
-                      Vire sem segurar o botão esquerdo. Esc solta o mouse.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTogglePointerLockAuto(!hud.pointerLockAuto)}
-                    className={`shrink-0 px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                      hud.pointerLockAuto
-                        ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                        : 'bg-[#e6eedb] dark:bg-[#23321f]'
-                    }`}
-                  >
-                    {hud.pointerLockAuto ? 'Ligada' : 'Desligada'}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Trilha Sonora */}
-            <div className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
-                  Trilha sonora e efeitos
-                </h3>
-                <button
-                  type="button"
-                  onClick={onToggleSoundMute}
-                  className="flex items-center gap-1 text-xs font-semibold text-[#3f7a2a] dark:text-[#8fce6a] cursor-pointer"
-                >
-                  {soundMuted ? (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5" />
-                      <span>Silenciado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5" />
-                      <span>Som ativo</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <div className="space-y-1.5">
-                {SOUNDTRACKS.map((tr) => {
-                  const active = soundTrack === tr.id && !soundMuted;
-                  return (
-                    <button
-                      key={tr.id}
-                      type="button"
-                      onClick={() => onSelectSoundTrack(tr.id)}
-                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs border transition-colors cursor-pointer text-left ${
-                        active
-                          ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
-                          : 'border-[#3f7a2a]/20 dark:border-[#8fce6a]/20 hover:bg-[#e6eedb] dark:hover:bg-[#23321f]'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-bold">{tr.label}</div>
-                        <div className="text-[11px] opacity-80">{tr.description}</div>
-                      </div>
-                      <Music className="w-4 h-4 shrink-0" />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <button
-                type="button"
-                onClick={onToggleRain}
-                className={`flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
-                  rainOn
-                    ? 'bg-[#2f6fa8] text-white border-[#2f6fa8]'
-                    : 'border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f]'
-                }`}
-              >
-                <CloudRain className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Chuva: {rainOn ? 'ligada' : 'desligada'}</span>
+                <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#e9c46a] text-[#102117] shrink-0">
+                  ADM
+                </span>
               </button>
-
-              <button
-                type="button"
-                onClick={onToggleDark}
-                className="flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] whitespace-nowrap cursor-pointer"
-              >
-                {dark ? (
-                  <Sun className="w-3.5 h-3.5" aria-hidden="true" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5" aria-hidden="true" />
-                )}
-                <span>Tema: {dark ? 'Escuro' : 'Claro'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onFullscreen}
-                className="flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] whitespace-nowrap cursor-pointer"
-              >
-                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Tela cheia</span>
-              </button>
-
-              {isMobileTouch && onRotateScreen && (
-                <button
-                  type="button"
-                  onClick={onRotateScreen}
-                  className="flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>{isLandscape ? 'Tela em pé' : 'Virar tela'}</span>
-                </button>
-              )}
-            </div>
-
-            {role === 'apresentador' &&
-              onToggleSombrite &&
-              onToggleTelhado &&
-              onToggleLabels && (
-                <div className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-                  <h3 className="font-semibold text-xs uppercase tracking-wider opacity-75">
-                    Camadas da maquete
-                  </h3>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={onToggleSombrite}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                        sombriteVisible
-                          ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
-                          : 'border-[#3f7a2a]/25 dark:border-[#8fce6a]/30'
-                      }`}
-                    >
-                      Sombrite
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onToggleTelhado}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                        telhadoVisible
-                          ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
-                          : 'border-[#3f7a2a]/25 dark:border-[#8fce6a]/30'
-                      }`}
-                    >
-                      Telhado
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onToggleLabels}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                        labelsVisible
-                          ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
-                          : 'border-[#3f7a2a]/25 dark:border-[#8fce6a]/30'
-                      }`}
-                    >
-                      Placas
-                    </button>
-                  </div>
-                </div>
-              )}
+            )}
           </section>
         )}
       </div>

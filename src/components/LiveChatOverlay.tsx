@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageCircle, Send, X } from 'lucide-react';
+import { MessageSquare, Send, X } from 'lucide-react';
 import { ChatMessage } from '../scene/data';
 
 interface LiveChatOverlayProps {
@@ -34,52 +34,55 @@ export function LiveChatOverlay({
     <div className="fixed top-[max(0.65rem,env(safe-area-inset-top))] left-[max(0.75rem,env(safe-area-inset-left))] z-25 w-[min(280px,54vw)] sm:w-[310px] pointer-events-none flex flex-col items-start gap-1.5">
       {!open ? (
         <>
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            aria-label="Abrir chat"
+            className="pointer-events-auto min-h-[42px] px-3.5 py-1.5 rounded-xl flex items-center gap-2 bg-[#0b1b13]/92 text-[#f5efe2] border border-[#d6ccb4]/30 shadow-[0_4px_16px_rgba(6,16,11,0.45)] text-xs font-bold hover:border-[#86efac]/60 hover:bg-[#11281d] active:scale-95 transition-all cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 text-[#86efac]" aria-hidden="true" />
+            <span>Chat</span>
+            {messages.length > 0 && (
+              <span className="font-[var(--font-mono)] text-[10px] text-[#e9c46a] tabular-nums">
+                {messages.length}
+              </span>
+            )}
+          </button>
+
           {recentFeed.length > 0 && (
             <div className="w-full space-y-1">
               {recentFeed.map((m) => (
                 <div
                   key={m.id}
-                  className="inline-flex max-w-full items-start gap-1.5 bg-[#121c10]/60 text-[#f5faef] rounded-lg px-2 py-1 text-[11px] sm:text-xs leading-snug shadow-sm"
+                  className="inline-flex max-w-full items-start gap-1.5 bg-[#0b1b13]/84 text-[#f5efe2] border border-[#d6ccb4]/20 rounded-xl px-2.5 py-1 text-[11px] sm:text-xs leading-snug shadow-sm"
                 >
                   <span
-                    className="w-2 h-2 rounded-full shrink-0 mt-1"
+                    className="w-2 h-2 rounded-full shrink-0 mt-1 border border-white/25"
                     style={{ backgroundColor: m.color }}
                   />
                   <div className="min-w-0 break-words">
-                    <span className="font-bold text-[#d8f3c6]">{m.author}: </span>
+                    <span className="font-bold text-[#86efac]">{m.author}: </span>
                     <span>{m.text}</span>
                   </div>
                 </div>
               ))}
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            aria-label="Abrir chat"
-            className="pointer-events-auto min-h-[36px] px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 bg-[#fafcf6]/90 dark:bg-[#182215]/90 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 shadow-md text-xs font-semibold hover:bg-[#eef4e7] dark:hover:bg-[#23321f] active:scale-95 transition-transform cursor-pointer"
-          >
-            <MessageCircle className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" aria-hidden="true" />
-            <span>Chat</span>
-            {messages.length > 0 && (
-              <span className="font-[var(--font-mono)] text-[10px] opacity-70 tabular-nums">
-                ({messages.length})
-              </span>
-            )}
-          </button>
         </>
       ) : (
-        <div className="pointer-events-auto w-full bg-[#fafcf6]/96 dark:bg-[#182215]/96 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-xl p-2.5 shadow-xl space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider opacity-75">
-              Chat ({playersCount})
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto w-full bg-[#0b1b13]/96 text-[#f5efe2] border border-[#d6ccb4]/32 rounded-2xl p-3 shadow-[0_12px_32px_rgba(5,14,9,0.62)] space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[#d6ccb4]/16">
+            <span className="font-[var(--font-display)] text-xs font-bold text-[#86efac] tabular-nums">
+              Chat da turma · {playersCount}
             </span>
             <button
               type="button"
               onClick={() => setOpen(false)}
               aria-label="Fechar chat"
-              className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-[#c5d1c8] hover:text-[#f5efe2] hover:bg-white/10 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Fechar</span>
@@ -91,20 +94,20 @@ export function LiveChatOverlay({
             className="max-h-36 overflow-y-auto space-y-1 pr-0.5 text-[11px] sm:text-xs"
           >
             {expandedList.length === 0 ? (
-              <p className="opacity-60 py-1">Nenhuma mensagem ainda.</p>
+              <p className="text-[#9aa89e] py-1">Nenhuma mensagem ainda.</p>
             ) : (
               expandedList.map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-start gap-1.5 px-2 py-1 rounded-lg bg-black/[0.04] dark:bg-white/[0.05]"
+                  className="flex items-start gap-1.5 px-2 py-1 rounded-lg bg-[#08130d]/85 border border-[#d6ccb4]/12"
                 >
                   <span
-                    className="w-2 h-2 rounded-full shrink-0 mt-1"
+                    className="w-2 h-2 rounded-full shrink-0 mt-1 border border-white/20"
                     style={{ backgroundColor: m.color }}
                   />
                   <div className="min-w-0 break-words">
-                    <span className="font-bold">{m.author}: </span>
-                    <span>{m.text}</span>
+                    <span className="font-bold text-[#86efac]">{m.author}: </span>
+                    <span className="text-[#f5efe2]">{m.text}</span>
                   </div>
                 </div>
               ))
@@ -128,12 +131,12 @@ export function LiveChatOverlay({
               autoFocus
               onChange={(e) => setText(e.target.value)}
               placeholder="Escrever mensagem..."
-              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 focus:outline-none focus:border-[#3f7a2a] dark:focus:border-[#8fce6a]"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl text-xs bg-[#08130d] text-[#f5efe2] placeholder:text-[#8ea094] border border-[#d6ccb4]/28 focus:outline-none focus:border-[#86efac]"
             />
             <button
               type="submit"
               aria-label="Enviar mensagem"
-              className="px-2.5 py-1.5 min-h-[32px] rounded-lg bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] cursor-pointer shrink-0"
+              className="px-2.5 py-1.5 min-h-[32px] rounded-xl bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/45 cursor-pointer shrink-0 transition-colors"
             >
               <Send className="w-3.5 h-3.5" />
             </button>

@@ -1,322 +1,328 @@
-import {
-  Cpu,
-  LogIn,
-  LogOut,
-  Moon,
-  Music,
-  Play,
-  RotateCw,
-  SkipForward,
-  SlidersHorizontal,
-  Sun,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
-import {
-  AppPhase,
-  QualityMode,
-  SOUNDTRACKS,
-  SoundTrackId,
-} from '../scene/data';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { ArrowRight, Settings, SkipForward, X } from 'lucide-react';
+import { AppPhase, QualityMode } from '../scene/data';
+import { CameraSettings } from '../scene/cameraSettings';
+import { AudioSettings } from '../scene/soundEngine';
+import { SettingsCategoriesPanel } from './SettingsCategoriesPanel';
 
 interface StartOverlayProps {
   phase: AppPhase;
+  hiddenByIntro?: boolean;
   joinModalOpen: boolean;
   settingsOpen: boolean;
   curtainDark: boolean;
-  roomId: string;
   tourCaption: string;
   tourIndex: number;
   tourTotal: number;
   qualityMode: QualityMode;
   effectiveQuality: 'leve' | 'alto';
+  shadowsEnabled: boolean;
+  cameraSettings: CameraSettings;
+  pointerLockSupported: boolean;
+  pointerLockFailed: boolean;
   dark: boolean;
-  soundTrack: SoundTrackId;
-  soundMuted: boolean;
+  audioSettings: AudioSettings;
   isMobileTouch: boolean;
   isLandscape: boolean;
-  cloudUserEmail?: string | null;
   onPressPlay: () => void;
+  onReplayIntro?: () => void;
   onOpenSettings: () => void;
   onCloseSettings: () => void;
   onSkipTour: () => void;
   onChangeQualityMode: (mode: QualityMode) => void;
+  onToggleShadows: (enabled: boolean) => void;
+  onChangeCameraSettings: (patch: Partial<CameraSettings>) => void;
+  onResetCameraSettings: () => void;
   onToggleDark: () => void;
-  onSelectSoundTrack: (track: SoundTrackId) => void;
-  onToggleSoundMute: () => void;
+  onChangeAudioSettings: (patch: Partial<AudioSettings>) => void;
+  onTestSfx?: () => void;
+  onFullscreen: () => void;
   onRotateScreen: () => void;
-  onSignInGoogle?: () => void;
-  onSignOutGoogle?: () => void;
 }
 
+/**
+ * Clean, botanical Start Screen for CULTIVANDO O FUTURO.
+ * Displays strictly:
+ * 1) Animated centered title ("CULTIVANDO O FUTURO")
+ * 2) School subtitle (CEPI Polivalente Antônio Carlos Paniago — Mineiros — Goiás)
+ * 3) Highlighted centered "ENTRAR NO JOGO" button with gentle highlight animation
+ * 4) Compact top-right gear icon opening the categorized Settings modal
+ * 5) Discreet bottom-right class credit ("1º A AGRO • 1º B AGRO")
+ * No 3D avatar preview or extra clutter on the start screen.
+ */
 export function StartOverlay({
   phase,
+  hiddenByIntro = false,
   joinModalOpen,
   settingsOpen,
   curtainDark,
-  roomId,
   tourCaption,
   tourIndex,
   tourTotal,
   qualityMode,
   effectiveQuality,
+  shadowsEnabled,
+  cameraSettings,
+  pointerLockSupported,
+  pointerLockFailed,
   dark,
-  soundTrack,
-  soundMuted,
+  audioSettings,
   isMobileTouch,
   isLandscape,
-  cloudUserEmail,
   onPressPlay,
+  onReplayIntro,
   onOpenSettings,
   onCloseSettings,
   onSkipTour,
   onChangeQualityMode,
+  onToggleShadows,
+  onChangeCameraSettings,
+  onResetCameraSettings,
   onToggleDark,
-  onSelectSoundTrack,
-  onToggleSoundMute,
+  onChangeAudioSettings,
+  onTestSfx,
+  onFullscreen,
   onRotateScreen,
-  onSignInGoogle,
-  onSignOutGoogle,
 }: StartOverlayProps) {
+  const prefersReduced = useReducedMotion() ?? false;
+  const showStartScreen = !hiddenByIntro && phase === 'start' && !joinModalOpen && !settingsOpen;
+
   return (
     <>
-      {/* Screen fade curtain for smooth Play -> Tour transition */}
+      {/* Smooth fade transition curtain */}
       <div
         aria-hidden="true"
-        className={`fixed inset-0 z-45 bg-[#0b1209] pointer-events-none transition-opacity duration-500 ${
+        className={`fixed inset-0 z-[70] bg-[#06100b] pointer-events-none transition-opacity duration-500 ${
           curtainDark ? 'opacity-100' : 'opacity-0'
         }`}
       />
 
-      {/* Clean Initial Start Screen floating over orbiting 3D school */}
-      {phase === 'start' && !joinModalOpen && !settingsOpen && (
-        <div className="fixed inset-0 z-30 flex flex-col items-center justify-center p-4 pointer-events-none">
-          <div className="pointer-events-auto w-full max-w-sm bg-[#fafcf6]/95 dark:bg-[#141d12]/95 text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 rounded-3xl p-6 sm:p-7 shadow-2xl text-center space-y-5">
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#3f7a2a] dark:text-[#8fce6a]">
-                Maquete Interativa · Sala {roomId}
-              </p>
-              <h1 className="font-[var(--font-display)] font-extrabold text-2xl sm:text-3xl tracking-tight">
-                Horta Escolar 3D
-              </h1>
-              <p className="text-xs sm:text-sm opacity-75">
-                Explore a escola, cuide da horta e dispute o pódio da turma.
-              </p>
+      {/* Clean Botanical Start Screen over live 3D world (zero backdrop-blur!) */}
+      <AnimatePresence>
+        {showStartScreen && (
+          <motion.div
+            key="start-screen"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReduced ? 0.15 : 0.45, ease: 'easeOut' }}
+            className="fixed inset-0 z-30 flex flex-col items-center justify-center p-6 sm:p-10 text-center"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 46%, rgba(9, 24, 16, 0.34) 0%, rgba(7, 19, 13, 0.68) 64%, rgba(4, 12, 8, 0.86) 100%)',
+            }}
+          >
+            {/* Top-right compact gear icon ONLY */}
+            <motion.button
+              type="button"
+              onClick={onOpenSettings}
+              aria-label="Abrir configurações"
+              title="Configurações"
+              initial={prefersReduced ? false : { opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              transition={{ duration: 0.4, delay: 0.15 }}
+              whileHover={prefersReduced ? undefined : { scale: 1.07, rotate: 28 }}
+              whileTap={prefersReduced ? undefined : { scale: 0.94 }}
+              className="fixed top-4 right-4 sm:top-6 sm:right-6 w-11 h-11 rounded-full bg-[#0d2017]/90 border border-[#d6ccb4]/38 text-[#f5efe2] hover:border-[#86efac]/70 hover:text-[#86efac] shadow-[0_8px_24px_rgba(0,0,0,0.42)] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4ade80]"
+            >
+              <Settings className="w-5 h-5" aria-hidden="true" />
+            </motion.button>
+
+            {/* Centered Hero Stack: Title + School Subtitle + Primary CTA */}
+            <div className="max-w-3xl w-full flex flex-col items-center">
+              <motion.h1
+                initial={prefersReduced ? false : { opacity: 0, y: 20, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.65, ease: [0.22, 1, 0.36, 1] }}
+                className="font-[var(--font-display)] font-extrabold tracking-[0.04em] uppercase text-[#f5efe2] text-4xl sm:text-6xl md:text-7xl leading-[1.02] drop-shadow-[0_6px_26px_rgba(0,0,0,0.68)]"
+              >
+                <span className="block">CULTIVANDO</span>
+                <span className="block text-[#86efac]">O FUTURO</span>
+              </motion.h1>
+
+              {/* Subtle golden-sage editorial hairline divider */}
+              <motion.div
+                aria-hidden="true"
+                initial={prefersReduced ? false : { scaleX: 0, opacity: 0 }}
+                animate={{ scaleX: 1, opacity: 1 }}
+                transition={{ duration: 0.55, delay: 0.18, ease: 'easeOut' }}
+                className="w-24 sm:w-32 h-[2px] my-5 rounded-full bg-gradient-to-r from-transparent via-[#e9c46a] to-transparent"
+              />
+
+              {/* School Institutional Subtitle */}
+              <motion.div
+                initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.55, delay: 0.24, ease: 'easeOut' }}
+                className="space-y-1 text-[#f2ecde] drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]"
+              >
+                <p className="text-[11px] sm:text-xs md:text-sm font-bold tracking-[0.2em] uppercase text-[#d9e5dc]">
+                  CENTRO DE ENSINO EM PERÍODO INTEGRAL
+                </p>
+                <p className="text-sm sm:text-base md:text-lg font-extrabold tracking-[0.06em] uppercase text-[#f5efe2]">
+                  POLIVALENTE ANTÔNIO CARLOS PANIAGO
+                </p>
+                <p className="text-xs sm:text-sm font-medium tracking-[0.12em] text-[#e9c46a]">
+                  Mineiros — Goiás
+                </p>
+              </motion.div>
+
+              {/* Prominent Primary Button: ENTRAR NO JOGO */}
+              <motion.div
+                initial={prefersReduced ? false : { opacity: 0, y: 16, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.55, delay: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                className="mt-9 sm:mt-11"
+              >
+                <motion.button
+                  type="button"
+                  onClick={onPressPlay}
+                  animate={
+                    prefersReduced
+                      ? undefined
+                      : {
+                          boxShadow: [
+                            '0 14px 36px rgba(0,0,0,0.48), 0 0 0 0 rgba(134,239,172,0.34)',
+                            '0 18px 44px rgba(0,0,0,0.52), 0 0 0 10px rgba(134,239,172,0)',
+                            '0 14px 36px rgba(0,0,0,0.48), 0 0 0 0 rgba(134,239,172,0)',
+                          ],
+                        }
+                  }
+                  transition={
+                    prefersReduced
+                      ? undefined
+                      : { duration: 2.8, repeat: Infinity, ease: 'easeInOut' }
+                  }
+                  whileHover={prefersReduced ? undefined : { scale: 1.035, y: -2 }}
+                  whileTap={prefersReduced ? undefined : { scale: 0.97, y: 0 }}
+                  className="group relative inline-flex items-center justify-center gap-3 px-9 sm:px-12 py-4 sm:py-4.5 rounded-2xl bg-gradient-to-b from-[#3b8c58] to-[#235737] hover:from-[#449d64] hover:to-[#296340] text-[#f8f5ec] border border-[#bbf7d0]/55 font-[var(--font-display)] font-extrabold text-base sm:text-lg tracking-[0.09em] uppercase cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#86efac]"
+                >
+                  <span>ENTRAR NO JOGO</span>
+                  <ArrowRight
+                    className="w-5 h-5 text-[#e9c46a] transition-transform duration-200 group-hover:translate-x-1"
+                    aria-hidden="true"
+                  />
+                </motion.button>
+              </motion.div>
             </div>
 
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={onPressPlay}
-                className="w-full min-h-[52px] flex items-center justify-center gap-2.5 rounded-2xl text-base font-extrabold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] shadow-lg hover:opacity-95 active:scale-[0.98] transition-transform cursor-pointer"
-              >
-                <Play className="w-5 h-5 fill-current" aria-hidden="true" />
-                <span>PLAY</span>
-              </button>
+            {/* Bottom-right discreet class credit */}
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.5, delay: 0.45 }}
+              className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 text-[11px] sm:text-xs font-bold tracking-[0.16em] uppercase text-[#e6e0d0]/85 drop-shadow-[0_2px_8px_rgba(0,0,0,0.75)] select-none"
+            >
+              1º A AGRO • 1º B AGRO
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-xl text-xs sm:text-sm font-semibold border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] transition-colors cursor-pointer"
-              >
-                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-                <span>Configurações</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Pre-game Categorized Settings Modal (opened via top-right gear icon) */}
+      <AnimatePresence>
+        {!hiddenByIntro && phase === 'start' && settingsOpen && (
+          <motion.div
+            key="start-settings-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configurações"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 bg-[#040c08]/78 flex items-center justify-center p-4"
+            onClick={onCloseSettings}
+          >
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReduced ? undefined : { opacity: 0, scale: 0.97, y: 6 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md max-h-[88dvh] overflow-y-auto rounded-2xl bg-[#0b1b13] border border-[#d6ccb4]/32 text-[#f5efe2] shadow-[0_24px_60px_rgba(0,0,0,0.65)] p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#d6ccb4]/18">
+                <div className="flex items-center gap-2">
+                  <Settings className="w-4.5 h-4.5 text-[#86efac]" aria-hidden="true" />
+                  <h2 className="font-[var(--font-display)] font-bold text-base tracking-wide">
+                    Configurações
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={onCloseSettings}
+                  aria-label="Fechar configurações"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#b7c4ba] hover:text-[#f5efe2] hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-      {/* Pre-game Settings Modal */}
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Configurações iniciais"
-          className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-3 sm:p-4"
-        >
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#fafcf6] dark:bg-[#182215] text-[#1f2e18] dark:text-[#e6eedb] border border-[#3f7a2a]/35 dark:border-[#8fce6a]/35 rounded-2xl p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-[var(--font-display)] font-bold text-lg">
-                Configurações
-              </h2>
+              <SettingsCategoriesPanel
+                audioSettings={audioSettings}
+                onChangeAudioSettings={onChangeAudioSettings}
+                onTestSfx={onTestSfx}
+                cameraSettings={cameraSettings}
+                isMobileTouch={isMobileTouch}
+                pointerLockSupported={pointerLockSupported}
+                pointerLockFailed={pointerLockFailed}
+                onChangeCameraSettings={onChangeCameraSettings}
+                onResetCameraSettings={onResetCameraSettings}
+                qualityMode={qualityMode}
+                effectiveQuality={effectiveQuality}
+                shadowsEnabled={shadowsEnabled}
+                onChangeQualityMode={onChangeQualityMode}
+                onToggleShadows={onToggleShadows}
+                dark={dark}
+                onToggleDark={onToggleDark}
+                isLandscape={isLandscape}
+                onRotateScreen={onRotateScreen}
+                onFullscreen={onFullscreen}
+                onReplayIntro={onReplayIntro}
+              />
+
               <button
                 type="button"
                 onClick={onCloseSettings}
-                aria-label="Fechar configurações"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-[#2d6a4f] hover:bg-[#357a5b] text-[#f5efe2] border border-[#86efac]/40 font-bold text-xs tracking-wide transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                Concluir
               </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Cinematic Tour Caption Bar */}
+      {!hiddenByIntro && phase === 'tour' && (
+        <div className="fixed inset-x-0 bottom-6 z-40 flex flex-col items-center px-4 pointer-events-none">
+          <div className="pointer-events-auto max-w-xl w-full rounded-2xl bg-[#0b1c14]/94 border border-[#d6ccb4]/32 text-[#f5efe2] px-5 py-3.5 shadow-2xl flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#e9c46a]">
+                Tour guiado · {Math.min(tourIndex + 1, Math.max(1, tourTotal))}/{Math.max(1, tourTotal)}
+              </div>
+              <p className="text-sm font-semibold text-[#f5efe2] mt-0.5 leading-snug">
+                {tourCaption || 'Conhecendo os espaços do Cultivando o Futuro...'}
+              </p>
             </div>
-
-            {/* Chromebook Quality */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold flex items-center gap-1.5">
-                  <Cpu className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                  Gráficos e desempenho
-                </span>
-                <span className="opacity-75">
-                  Ativo: {effectiveQuality === 'leve' ? 'Leve' : 'Bonito'}
-                </span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#e6eedb] dark:bg-[#23321f] text-xs font-semibold">
-                {([
-                  { id: 'auto', label: 'Auto' },
-                  { id: 'leve', label: 'Leve' },
-                  { id: 'alto', label: 'Bonito' },
-                ] as { id: QualityMode; label: string }[]).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeQualityMode(opt.id)}
-                    className={`py-2 rounded-lg transition-colors cursor-pointer ${
-                      qualityMode === opt.id
-                        ? 'bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e]'
-                        : 'hover:bg-black/5 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Sound */}
-            <div className="space-y-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold flex items-center gap-1.5">
-                  <Music className="w-3.5 h-3.5 text-[#3f7a2a] dark:text-[#8fce6a]" />
-                  Música e sons
-                </span>
-                <button
-                  type="button"
-                  onClick={onToggleSoundMute}
-                  className="flex items-center gap-1 font-semibold text-[#3f7a2a] dark:text-[#8fce6a] cursor-pointer"
-                >
-                  {soundMuted ? (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5" />
-                      <span>Silenciado</span>
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5" />
-                      <span>Ligado</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {SOUNDTRACKS.map((tr) => {
-                  const active = soundTrack === tr.id && !soundMuted;
-                  return (
-                    <button
-                      key={tr.id}
-                      type="button"
-                      onClick={() => onSelectSoundTrack(tr.id)}
-                      className={`px-2.5 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#3f7a2a] text-white border-[#3f7a2a] dark:bg-[#8fce6a] dark:text-[#12200e]'
-                          : 'border-[#3f7a2a]/25 dark:border-[#8fce6a]/25 hover:bg-[#e6eedb] dark:hover:bg-[#23321f]'
-                      }`}
-                    >
-                      {tr.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Theme + Rotate */}
-            <div className="flex flex-wrap gap-2 pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20">
-              <button
-                type="button"
-                onClick={onToggleDark}
-                className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] cursor-pointer"
-              >
-                {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                <span>Tema: {dark ? 'Escuro' : 'Claro'}</span>
-              </button>
-
-              {isMobileTouch && (
-                <button
-                  type="button"
-                  onClick={onRotateScreen}
-                  className="flex-1 min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] cursor-pointer"
-                >
-                  <RotateCw className="w-4 h-4" />
-                  <span>{isLandscape ? 'Tela em pé' : 'Virar tela'}</span>
-                </button>
-              )}
-            </div>
-
-            {/* Firebase Google Account */}
-            {(onSignInGoogle || onSignOutGoogle) && (
-              <div className="pt-3 border-t border-[#3f7a2a]/15 dark:border-[#8fce6a]/20 flex items-center justify-between gap-2 text-xs">
-                {cloudUserEmail ? (
-                  <>
-                    <span className="truncate opacity-80">
-                      Nuvem: <strong>{cloudUserEmail}</strong>
-                    </span>
-                    {onSignOutGoogle && (
-                      <button
-                        type="button"
-                        onClick={onSignOutGoogle}
-                        className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#3f7a2a]/25 dark:border-[#8fce6a]/30 hover:bg-black/5 dark:hover:bg-white/10 font-semibold cursor-pointer"
-                      >
-                        <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Sair</span>
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  onSignInGoogle && (
-                    <button
-                      type="button"
-                      onClick={onSignInGoogle}
-                      className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border border-[#3f7a2a]/30 dark:border-[#8fce6a]/30 hover:bg-[#e6eedb] dark:hover:bg-[#23321f] cursor-pointer"
-                    >
-                      <LogIn className="w-4 h-4 text-[#3f7a2a] dark:text-[#8fce6a]" aria-hidden="true" />
-                      <span>Entrar com Google (salvar mapa e pontos)</span>
-                    </button>
-                  )
-                )}
-              </div>
-            )}
-
             <button
               type="button"
-              onClick={onCloseSettings}
-              className="w-full min-h-[44px] rounded-xl text-sm font-bold bg-[#3f7a2a] text-white dark:bg-[#8fce6a] dark:text-[#12200e] cursor-pointer"
+              onClick={onSkipTour}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2d6a4f] hover:bg-[#357a5b] text-[#f5efe2] border border-[#86efac]/45 text-xs font-bold cursor-pointer"
             >
-              Pronto
+              <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Pular</span>
             </button>
           </div>
         </div>
       )}
 
-      {/* Minimal Cinematic Tour Caption + Skip Button */}
-      {phase === 'tour' && (
-        <div className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] inset-x-3 sm:inset-x-6 z-30 flex items-center justify-center pointer-events-none">
-          <div className="pointer-events-auto flex items-center justify-between gap-3 w-full max-w-2xl bg-[#141d12]/92 text-[#f2f7ec] border border-white/15 rounded-2xl px-4 py-3 shadow-2xl">
-            <div className="min-w-0 flex-1">
-              <span className="font-[var(--font-mono)] text-[11px] text-[#8fce6a] font-bold mr-2 tabular-nums">
-                {tourIndex + 1}/{tourTotal}
-              </span>
-              <span className="text-xs sm:text-sm font-semibold">{tourCaption}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={onSkipTour}
-              className="shrink-0 min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-[#8fce6a] text-[#12200e] hover:opacity-95 active:scale-95 transition-transform cursor-pointer"
-            >
-              <span>Pular</span>
-              <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+      {/* Gate Entry Cutscene Notice */}
+      {!hiddenByIntro && phase === 'gate' && (
+        <div className="fixed inset-x-0 bottom-7 z-40 flex justify-center px-4 pointer-events-none">
+          <div className="rounded-xl bg-[#0b1c14]/90 border border-[#d6ccb4]/30 text-[#f5efe2] px-5 py-2.5 text-xs sm:text-sm font-semibold tracking-wide shadow-xl">
+            Entrando na escola...
           </div>
         </div>
       )}

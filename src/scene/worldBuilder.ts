@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { DoorGroup, EXHIBITION_PROJECTS, GOLDEN_SEEDS, PLANTS, PlantSpec } from './data';
+import {
+  DoorGroup,
+  EXHIBITION_PROJECTS,
+  GOLDEN_SEEDS,
+  PLANTS,
+  PROERD_AREA_POS,
+  PlantSpec,
+} from './data';
 
 export interface Collider {
   x0: number;
@@ -77,18 +84,23 @@ export interface ProximityAction {
     | 'chalkboard'
     | 'exhibition'
     | 'bell'
-    | 'sit';
+    | 'sit'
+    | 'proerd';
   label: () => string;
   run: () => void;
   sp?: THREE.Sprite;
 }
 
 export interface InteractPadRef {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshBasicMaterial;
+  mesh: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   x: number;
+  baseY: number;
   z: number;
+  baseScale: number;
   baseOpacity: number;
+  maxDist: number;
+  phase: number;
 }
 
 export interface SprayCanData {
@@ -122,6 +134,16 @@ export interface PodiumEntryVisual {
   score: number;
 }
 
+export interface ProerdMascotRef {
+  pos: { x: number; z: number };
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  headGroup: THREE.Group;
+  armRPivot: THREE.Group;
+  armLPivot: THREE.Group;
+  tailPivot: THREE.Group;
+}
+
 export interface WorldRefs {
   scene: THREE.Scene;
   hemiLight: THREE.HemisphereLight;
@@ -136,6 +158,7 @@ export interface WorldRefs {
   compostPos: { x: number; z: number };
   bellPos: { x: number; z: number };
   bellPivot: THREE.Group;
+  proerdMascot: ProerdMascotRef;
   interactPads: InteractPadRef[];
   colliders: Collider[];
   telhado: THREE.Group;
@@ -1652,6 +1675,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     [-48.6, -10.5, -5.5, 11.4],
     [-48.6, 10.4, -43.7, 63],
     [-39.5, 34, -14, 42.5],
+    [PROERD_AREA_POS.x - 4.4, PROERD_AREA_POS.z - 4.0, PROERD_AREA_POS.x + 4.4, PROERD_AREA_POS.z + 4.0],
   ];
   function pts(n: number, rg: [number, number, number, number][]) {
     const o: [number, number][] = [];
@@ -2756,53 +2780,776 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     });
   }
 
-  // Anéis interativos luminosos no chão perto de portas, sino, lousas, composteira, torre e quadras
+  // Espaço PROERD — Área Temática de Conscientização e Cidadania no Pátio Central
+  // (Preserva integralmente o modelo 3D original do Leão Daren e suas missões!)
+  let proerdMascot!: ProerdMascotRef;
+  {
+    const cx = PROERD_AREA_POS.x;
+    const cz = PROERD_AREA_POS.z;
+    const plazaYaw = 0.42; // Virado para quem circula entre o portão, as salas e a horta
+
+    const tagProerd = <T extends THREE.Object3D>(obj: T): T => {
+      obj.userData.proerd = true;
+      return obj;
+    };
+
+    const plazaGroup = new THREE.Group();
+    plazaGroup.userData.noMerge = true;
+    plazaGroup.position.set(cx, 0, cz);
+    plazaGroup.rotation.y = plazaYaw;
+    S.add(plazaGroup);
+
+    // Piso acolhedor de pedra/madeira com moldura botânica
+    const stoneTrimMat = new THREE.MeshStandardMaterial({ color: 0x263a2e, roughness: 0.78 });
+    const deckMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.84 });
+    const innerMat = new THREE.MeshStandardMaterial({ color: 0xd5c7ab, roughness: 0.86 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f4728, roughness: 0.78 });
+    const planterSoilMat = new THREE.MeshStandardMaterial({ color: 0x3b2616, roughness: 0.95 });
+    const shrubMatA = new THREE.MeshStandardMaterial({ color: 0x2f7035, roughness: 0.82 });
+    const shrubMatB = new THREE.MeshStandardMaterial({ color: 0x4b9446, roughness: 0.8 });
+    const flowerGoldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.65 });
+
+    const outerDeck = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.06, 4.9), stoneTrimMat);
+    outerDeck.position.set(0, 0.03, 0);
+    outerDeck.receiveShadow = true;
+    plazaGroup.add(outerDeck);
+
+    const innerDeck = new THREE.Mesh(new THREE.BoxGeometry(5.84, 0.066, 4.54), deckMat);
+    innerDeck.position.set(0, 0.034, 0);
+    innerDeck.receiveShadow = true;
+    plazaGroup.add(innerDeck);
+
+    const walkMat = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.07, 2.3), innerMat);
+    walkMat.position.set(0, 0.036, 1.05);
+    walkMat.receiveShadow = true;
+    plazaGroup.add(walkMat);
+
+    // 4 floreiras decorativas nos cantos integrando o espaço ao tema da escola/horta
+    const planterSpots: [number, number][] = [
+      [-2.48, -1.82],
+      [2.48, -1.82],
+      [-2.48, 1.82],
+      [2.48, 1.82],
+    ];
+    planterSpots.forEach(([px, pz], idx) => {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.34, 0.76), woodMat);
+      box.position.set(px, 0.2, pz);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      plazaGroup.add(box);
+
+      const soil = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.06, 0.66), planterSoilMat);
+      soil.position.set(px, 0.36, pz);
+      plazaGroup.add(soil);
+
+      const bush1 = new THREE.Mesh(
+        new THREE.SphereGeometry(0.24, 10, 8),
+        idx % 2 === 0 ? shrubMatA : shrubMatB
+      );
+      bush1.scale.set(1.1, 0.9, 1.05);
+      bush1.position.set(px - 0.08, 0.52, pz);
+      bush1.castShadow = true;
+      plazaGroup.add(bush1);
+
+      const bush2 = new THREE.Mesh(
+        new THREE.SphereGeometry(0.19, 8, 7),
+        idx % 2 === 0 ? shrubMatB : shrubMatA
+      );
+      bush2.position.set(px + 0.14, 0.49, pz + 0.08);
+      plazaGroup.add(bush2);
+
+      const blossom = new THREE.Mesh(new THREE.SphereGeometry(0.055, 6, 6), flowerGoldMat);
+      blossom.position.set(px + 0.02, 0.68, pz - 0.03);
+      plazaGroup.add(blossom);
+    });
+
+    // Pórtico discreto em madeira e ardósia identificando o Espaço PROERD
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x1e2f25, roughness: 0.65 });
+    [-1.75, 1.75].forEach((px) => {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.75, 0.16), pillarMat);
+      pillar.position.set(px, 1.4, -1.62);
+      pillar.castShadow = true;
+      plazaGroup.add(pillar);
+    });
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(3.96, 0.58, 0.2), pillarMat);
+    beam.position.set(0, 2.86, -1.62);
+    beam.castShadow = true;
+    plazaGroup.add(beam);
+
+    const headerCv = document.createElement('canvas');
+    headerCv.width = 768;
+    headerCv.height = 128;
+    const hCtx = headerCv.getContext('2d');
+    if (hCtx) {
+      hCtx.fillStyle = '#13261c';
+      hCtx.fillRect(0, 0, 768, 128);
+      hCtx.fillStyle = '#dc2626';
+      hCtx.fillRect(0, 0, 768, 12);
+      hCtx.fillStyle = '#e9c46a';
+      hCtx.fillRect(0, 118, 768, 10);
+      hCtx.textAlign = 'center';
+      hCtx.textBaseline = 'middle';
+      hCtx.fillStyle = '#f5efe2';
+      hCtx.font = '800 44px "Bricolage Grotesque", "Plus Jakarta Sans", Arial, sans-serif';
+      hCtx.fillText('ESPAÇO PROERD', 384, 52);
+      hCtx.fillStyle = '#86efac';
+      hCtx.font = '700 21px "Plus Jakarta Sans", Arial, sans-serif';
+      hCtx.fillText('CONSCIENTIZAÇÃO · ESCOLHAS SAUDÁVEIS · CIDADANIA', 384, 93);
+    }
+    const headerTex = new THREE.CanvasTexture(headerCv);
+    headerTex.colorSpace = THREE.SRGBColorSpace;
+    headerTex.anisotropy = maxAnisotropy;
+    const headerFaceMat = new THREE.MeshStandardMaterial({ map: headerTex, roughness: 0.45 });
+    const headerFront = new THREE.Mesh(new THREE.PlaneGeometry(3.78, 0.5), headerFaceMat);
+    headerFront.position.set(0, 2.86, -1.51);
+    plazaGroup.add(headerFront);
+    const headerBack = new THREE.Mesh(new THREE.PlaneGeometry(3.78, 0.5), headerFaceMat);
+    headerBack.rotation.y = Math.PI;
+    headerBack.position.set(0, 2.86, -1.73);
+    plazaGroup.add(headerBack);
+
+    // Banco acolhedor de convivência na lateral direita do espaço (sentável!)
+    const benchGroup = new THREE.Group();
+    benchGroup.position.set(2.26, 0.06, 0.08);
+    benchGroup.rotation.y = -Math.PI / 2;
+    const benchSeat = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.07, 0.44), woodMat);
+    benchSeat.position.set(0, 0.44, 0);
+    benchSeat.castShadow = true;
+    const benchBack = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.34, 0.06), woodMat);
+    benchBack.position.set(0, 0.72, -0.19);
+    benchBack.rotation.x = -0.14;
+    benchBack.castShadow = true;
+    [-0.62, 0.62].forEach((lx) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.4), pillarMat);
+      leg.position.set(lx, 0.22, 0);
+      benchGroup.add(leg);
+    });
+    benchGroup.add(benchSeat, benchBack);
+    plazaGroup.add(benchGroup);
+
+    // Registra o banco como assento interativo em coordenadas de mundo
+    const cosY = Math.cos(plazaYaw);
+    const sinY = Math.sin(plazaYaw);
+    const toWorld = (lx: number, lz: number): [number, number] => [
+      cx + lx * cosY + lz * sinY,
+      cz - lx * sinY + lz * cosY,
+    ];
+    const [bsx, bsz] = toWorld(2.15, 0.08);
+    seatSpots.push({ x: bsx, z: bsz, yaw: plazaYaw - Math.PI / 2 });
+
+    // Posição de mundo do mascote Leão Daren no centro-fundo do tablado
+    const [mx, mz] = toWorld(0, -0.45);
+    const root = new THREE.Group();
+    root.userData.noMerge = true;
+    root.position.set(mx, 0.06, mz);
+    root.rotation.y = plazaYaw;
+    S.add(root);
+
+    // Pedestal circular de boas-vindas (modelo original preservado)
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 });
+    const redRimMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+    const goldRimMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.35,
+      metalness: 0.25,
+    });
+    const baseDisc = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.86, 0.94, 0.14, 28), baseMat));
+    baseDisc.position.y = 0.07;
+    baseDisc.receiveShadow = true;
+    baseDisc.castShadow = true;
+    root.add(baseDisc);
+
+    const rimRed = tagProerd(new THREE.Mesh(new THREE.TorusGeometry(0.87, 0.032, 8, 32), redRimMat));
+    rimRed.rotation.x = Math.PI / 2;
+    rimRed.position.y = 0.135;
+    root.add(rimRed);
+
+    const rimGold = tagProerd(new THREE.Mesh(new THREE.TorusGeometry(0.76, 0.018, 6, 28), goldRimMat));
+    rimGold.rotation.x = Math.PI / 2;
+    rimGold.position.y = 0.142;
+    root.add(rimGold);
+
+    // Materiais do Leão do PROERD
+    const furMat = new THREE.MeshStandardMaterial({ color: 0xe6a632, roughness: 0.72 });
+    const muzzleMat = new THREE.MeshStandardMaterial({ color: 0xf7dca0, roughness: 0.76 });
+    const maneMat = new THREE.MeshStandardMaterial({ color: 0x7c3f14, roughness: 0.85 });
+    const maneInnerMat = new THREE.MeshStandardMaterial({ color: 0x9b521d, roughness: 0.82 });
+    const shirtMat = new THREE.MeshStandardMaterial({ color: 0x15181e, roughness: 0.78 });
+    const jeansMat = new THREE.MeshStandardMaterial({ color: 0x264b8c, roughness: 0.8 });
+    const shoeRedMat = new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.55 });
+    const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x1d140e, roughness: 0.4 });
+    const pinkMat = new THREE.MeshStandardMaterial({ color: 0xd97575, roughness: 0.65 });
+
+    // Estampa nítida "PROERD" na camiseta preta
+    const shirtCv = document.createElement('canvas');
+    shirtCv.width = 256;
+    shirtCv.height = 192;
+    const sCtx = shirtCv.getContext('2d');
+    if (sCtx) {
+      sCtx.fillStyle = '#15181e';
+      sCtx.fillRect(0, 0, 256, 192);
+      // Faixa vermelha central estilizada
+      sCtx.fillStyle = '#dc2626';
+      sCtx.fillRect(14, 42, 228, 72);
+      sCtx.strokeStyle = '#facc15';
+      sCtx.lineWidth = 4;
+      sCtx.strokeRect(18, 46, 220, 64);
+      sCtx.fillStyle = '#ffffff';
+      sCtx.textAlign = 'center';
+      sCtx.textBaseline = 'middle';
+      sCtx.font = '900 48px "Plus Jakarta Sans", Arial, sans-serif';
+      sCtx.fillText('PROERD', 128, 80);
+      sCtx.fillStyle = '#fde047';
+      sCtx.font = '700 18px "Plus Jakarta Sans", Arial, sans-serif';
+      sCtx.fillText('DIGA NÃO ÀS DROGAS', 128, 146);
+    }
+    const shirtTex = new THREE.CanvasTexture(shirtCv);
+    shirtTex.colorSpace = THREE.SRGBColorSpace;
+    shirtTex.anisotropy = maxAnisotropy;
+    const shirtLogoMat = new THREE.MeshStandardMaterial({ map: shirtTex, roughness: 0.65 });
+
+    const bodyGroup = new THREE.Group();
+    bodyGroup.position.y = 0.14;
+    root.add(bodyGroup);
+
+    // Tênis esportivos vermelho/branco + pernas jeans
+    [-0.17, 0.17].forEach((sx) => {
+      const sole = tagProerd(new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.36), whiteMat));
+      sole.position.set(sx, 0.03, 0.05);
+      sole.castShadow = true;
+      bodyGroup.add(sole);
+
+      const upper = tagProerd(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.3), shoeRedMat));
+      upper.position.set(sx, 0.11, 0.03);
+      upper.castShadow = true;
+      bodyGroup.add(upper);
+
+      const toe = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.1, 10, 8), whiteMat));
+      toe.scale.set(0.95, 0.55, 0.8);
+      toe.position.set(sx, 0.095, 0.17);
+      bodyGroup.add(toe);
+
+      const leg = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.098, 0.48, 12), jeansMat));
+      leg.position.set(sx, 0.39, 0);
+      leg.castShadow = true;
+      bodyGroup.add(leg);
+
+      const cuff = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.112, 0.112, 0.06, 12), new THREE.MeshStandardMaterial({ color: 0x3b65ad, roughness: 0.8 })));
+      cuff.position.set(sx, 0.19, 0);
+      bodyGroup.add(cuff);
+    });
+
+    // Quadril jeans + cinto dourado/preto
+    const hips = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.27, 0.2, 16), jeansMat));
+    hips.scale.set(1.08, 1, 0.85);
+    hips.position.y = 0.68;
+    hips.castShadow = true;
+    bodyGroup.add(hips);
+
+    // Cauda articulada com tufo na ponta
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.67, -0.2);
+    bodyGroup.add(tailPivot);
+
+    const tailSeg1 = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.36, 8), furMat));
+    tailSeg1.rotation.x = -0.95;
+    tailSeg1.position.set(0, -0.08, -0.15);
+    tailSeg1.castShadow = true;
+    tailPivot.add(tailSeg1);
+
+    const tailSeg2 = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.3, 8), furMat));
+    tailSeg2.rotation.x = -0.28;
+    tailSeg2.position.set(0, 0.01, -0.34);
+    tailPivot.add(tailSeg2);
+
+    const tailTuft = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), maneMat));
+    tailTuft.scale.set(0.85, 1.25, 0.9);
+    tailTuft.position.set(0, 0.15, -0.4);
+    tailTuft.castShadow = true;
+    tailPivot.add(tailTuft);
+
+    // Tronco com camiseta preta PROERD
+    const torso = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.3, 0.58, 18), shirtMat));
+    torso.scale.set(1.08, 1, 0.82);
+    torso.position.y = 1.04;
+    torso.castShadow = true;
+    bodyGroup.add(torso);
+
+    // Emblema PROERD na frente e atrás
+    const frontBadge = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.32), shirtLogoMat));
+    frontBadge.position.set(0, 1.05, 0.258);
+    bodyGroup.add(frontBadge);
+
+    const backBadge = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(0.38, 0.28), shirtLogoMat));
+    backBadge.rotation.y = Math.PI;
+    backBadge.position.set(0, 1.05, -0.258);
+    bodyGroup.add(backBadge);
+
+    // Gola amarela discreta
+    const collar = tagProerd(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.028, 8, 18), furMat));
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 1.32;
+    bodyGroup.add(collar);
+
+    // Braço Direito (acena com alegria para os alunos — lado -X quando olha +Z)
+    const armRPivot = new THREE.Group();
+    armRPivot.position.set(-0.34, 1.23, 0.02);
+    armRPivot.rotation.set(-0.22, 0, -2.25);
+    bodyGroup.add(armRPivot);
+
+    const sleeveR = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, 0.2, 12), shirtMat));
+    sleeveR.position.set(0, -0.09, 0);
+    sleeveR.castShadow = true;
+    armRPivot.add(sleeveR);
+
+    const armR = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.074, 0.36, 12), furMat));
+    armR.position.set(0, -0.32, 0);
+    armR.castShadow = true;
+    armRPivot.add(armR);
+
+    const pawR = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.102, 12, 10), furMat));
+    pawR.scale.set(1.05, 1.0, 0.78);
+    pawR.position.set(0, -0.52, 0.01);
+    pawR.castShadow = true;
+    armRPivot.add(pawR);
+
+    const padR = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), muzzleMat));
+    padR.scale.set(1, 0.9, 0.4);
+    padR.position.set(0, -0.52, 0.07);
+    armRPivot.add(padR);
+
+    const thumbR = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), furMat));
+    thumbR.position.set(0.09, -0.49, 0.02);
+    armRPivot.add(thumbR);
+
+    // Braço Esquerdo (pose amigável com joinha)
+    const armLPivot = new THREE.Group();
+    armLPivot.position.set(0.34, 1.23, 0.02);
+    armLPivot.rotation.set(-0.55, 0, 0.45);
+    bodyGroup.add(armLPivot);
+
+    const sleeveL = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.095, 0.2, 12), shirtMat));
+    sleeveL.position.set(0, -0.09, 0);
+    sleeveL.castShadow = true;
+    armLPivot.add(sleeveL);
+
+    const armL = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.074, 0.34, 12), furMat));
+    armL.position.set(0, -0.31, 0);
+    armL.castShadow = true;
+    armLPivot.add(armL);
+
+    const pawL = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.098, 12, 10), furMat));
+    pawL.position.set(0, -0.49, 0.02);
+    pawL.castShadow = true;
+    armLPivot.add(pawL);
+
+    const thumbL = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.1, 8), furMat));
+    thumbL.rotation.x = 0.6;
+    thumbL.position.set(-0.04, -0.44, 0.09);
+    armLPivot.add(thumbL);
+
+    // Cabeça do Leão + Juba exuberante em camadas
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 1.66, 0.02);
+    bodyGroup.add(headGroup);
+
+    // Anel traseiro da juba (base cheia)
+    const maneBack = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.45, 18, 14), maneMat));
+    maneBack.scale.set(1.06, 1.08, 0.72);
+    maneBack.position.set(0, 0.01, -0.09);
+    maneBack.castShadow = true;
+    headGroup.add(maneBack);
+
+    // 14 tufos ao redor formando a juba clássica do Leão do PROERD
+    for (let i = 0; i < 14; i++) {
+      const ang = (i / 14) * Math.PI * 2;
+      const rad = 0.37 + (i % 2) * 0.04;
+      const tuft = tagProerd(
+        new THREE.Mesh(
+          new THREE.SphereGeometry(0.145 + (i % 2) * 0.022, 10, 8),
+          i % 2 === 0 ? maneMat : maneInnerMat
+        )
+      );
+      tuft.position.set(Math.cos(ang) * rad, Math.sin(ang) * rad * 1.04, -0.02 + (i % 2) * 0.025);
+      tuft.scale.set(1.05, 1.05, 0.78);
+      tuft.castShadow = true;
+      headGroup.add(tuft);
+    }
+
+    // Topete fofo no topo da juba
+    const crownTuft = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), maneInnerMat));
+    crownTuft.scale.set(1.1, 1.25, 0.9);
+    crownTuft.position.set(0, 0.42, 0.04);
+    headGroup.add(crownTuft);
+
+    // Rosto dourado
+    const skull = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.31, 18, 16), furMat));
+    skull.scale.set(1.02, 0.98, 0.94);
+    skull.position.set(0, 0.0, 0.06);
+    skull.castShadow = true;
+    headGroup.add(skull);
+
+    // Orelhas redondas saindo da juba
+    [-0.25, 0.25].forEach((ex) => {
+      const ear = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), furMat));
+      ear.scale.set(1, 1.05, 0.52);
+      ear.position.set(ex, 0.27, 0.06);
+      headGroup.add(ear);
+      const innerEar = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.056, 8, 8), muzzleMat));
+      innerEar.scale.set(1, 1, 0.45);
+      innerEar.position.set(ex, 0.27, 0.095);
+      headGroup.add(innerEar);
+    });
+
+    // Focinho creme + bochechas simpáticas
+    const snout = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.155, 14, 12), muzzleMat));
+    snout.scale.set(1.18, 0.82, 0.92);
+    snout.position.set(0, -0.085, 0.29);
+    headGroup.add(snout);
+
+    [-0.08, 0.08].forEach((cx) => {
+      const cheek = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), muzzleMat));
+      cheek.position.set(cx, -0.095, 0.34);
+      headGroup.add(cheek);
+    });
+
+    const chin = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.078, 10, 8), muzzleMat));
+    chin.scale.set(1.1, 0.72, 0.85);
+    chin.position.set(0, -0.175, 0.305);
+    headGroup.add(chin);
+
+    // Sorriso acolhedor
+    const smile = tagProerd(new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.014, 6, 14, Math.PI), darkMat));
+    smile.rotation.z = Math.PI;
+    smile.position.set(0, -0.118, 0.388);
+    headGroup.add(smile);
+
+    const tongue = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.032, 8, 8), pinkMat));
+    tongue.scale.set(1.1, 0.55, 0.5);
+    tongue.position.set(0, -0.165, 0.385);
+    headGroup.add(tongue);
+
+    // Nariz grande marrom escuro
+    const nose = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.068, 12, 10), darkMat));
+    nose.scale.set(1.22, 0.82, 0.85);
+    nose.position.set(0, -0.025, 0.415);
+    headGroup.add(nose);
+
+    // Olhos grandes expressivos + brilho + sobrancelhas amigáveis
+    [-0.115, 0.115].forEach((ox) => {
+      const eyeWhite = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.062, 12, 10), whiteMat));
+      eyeWhite.scale.set(0.88, 1.08, 0.55);
+      eyeWhite.position.set(ox, 0.078, 0.305);
+      headGroup.add(eyeWhite);
+
+      const pupil = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), darkMat));
+      pupil.scale.set(0.88, 1.05, 0.5);
+      pupil.position.set(ox * 0.96, 0.075, 0.332);
+      headGroup.add(pupil);
+
+      const shine = tagProerd(new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 6), whiteMat));
+      shine.position.set(ox * 0.96 + 0.012, 0.092, 0.348);
+      headGroup.add(shine);
+
+      const brow = tagProerd(new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.026, 0.03), maneMat));
+      brow.position.set(ox, 0.165, 0.295);
+      brow.rotation.z = ox < 0 ? 0.16 : -0.16;
+      headGroup.add(brow);
+    });
+
+    // Placa educativa 1 (Modelo D.A.A.A.) à esquerda do mascote dentro do Espaço PROERD
+    const signGroup = new THREE.Group();
+    signGroup.userData.noMerge = true;
+    signGroup.position.set(-1.68, 0.06, -0.32);
+    signGroup.rotation.y = 0.36;
+    plazaGroup.add(signGroup);
+
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x1e2f25, roughness: 0.55, metalness: 0.25 });
+    [-0.54, 0.54].forEach((px) => {
+      const post = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.046, 1.72, 10), postMat));
+      post.position.set(px, 0.86, 0);
+      post.castShadow = true;
+      signGroup.add(post);
+    });
+
+    const boardFrame = tagProerd(new THREE.Mesh(new THREE.BoxGeometry(1.44, 1.04, 0.09), redRimMat));
+    boardFrame.position.set(0, 1.38, 0);
+    boardFrame.castShadow = true;
+    signGroup.add(boardFrame);
+
+    const signCv = document.createElement('canvas');
+    signCv.width = 512;
+    signCv.height = 360;
+    const pCtx = signCv.getContext('2d');
+    if (pCtx) {
+      pCtx.fillStyle = '#0f1f17';
+      pCtx.fillRect(0, 0, 512, 360);
+      pCtx.fillStyle = '#dc2626';
+      pCtx.fillRect(0, 0, 512, 88);
+      pCtx.fillStyle = '#e9c46a';
+      pCtx.fillRect(0, 88, 512, 8);
+      pCtx.textAlign = 'center';
+      pCtx.textBaseline = 'middle';
+      pCtx.fillStyle = '#ffffff';
+      pCtx.font = '900 50px "Plus Jakarta Sans", Arial, sans-serif';
+      pCtx.fillText('PROERD', 256, 46);
+
+      pCtx.fillStyle = '#fde047';
+      pCtx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+      pCtx.fillText('MODELO DE DECISÃO RESPONSÁVEL', 256, 128);
+
+      pCtx.fillStyle = '#f5efe2';
+      pCtx.font = '800 30px "Plus Jakarta Sans", Arial, sans-serif';
+      pCtx.fillText('Diga NÃO às drogas', 256, 178);
+      pCtx.fillText('e à violência!', 256, 214);
+
+      const letters = ['D', 'A', 'A', 'A'];
+      const words = ['Definir', 'Analisar', 'Atuar', 'Avaliar'];
+      letters.forEach((lt, idx) => {
+        const bx = 76 + idx * 120;
+        pCtx.fillStyle = '#183024';
+        pCtx.fillRect(bx - 48, 250, 96, 56);
+        pCtx.strokeStyle = '#e9c46a';
+        pCtx.lineWidth = 2;
+        pCtx.strokeRect(bx - 48, 250, 96, 56);
+        pCtx.fillStyle = '#facc15';
+        pCtx.font = '900 22px "Plus Jakarta Sans", Arial, sans-serif';
+        pCtx.fillText(lt, bx, 270);
+        pCtx.fillStyle = '#e6e0d0';
+        pCtx.font = '600 13px "Plus Jakarta Sans", Arial, sans-serif';
+        pCtx.fillText(words[idx], bx, 293);
+      });
+
+      pCtx.fillStyle = '#86efac';
+      pCtx.font = '600 15px "Plus Jakarta Sans", Arial, sans-serif';
+      pCtx.fillText('Converse com o Leão Daren (+10 pts)', 256, 334);
+    }
+    const signTex = new THREE.CanvasTexture(signCv);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    signTex.anisotropy = maxAnisotropy;
+    const signFaceMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.45 });
+
+    const signFront = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(1.34, 0.94), signFaceMat));
+    signFront.position.set(0, 1.38, 0.048);
+    signGroup.add(signFront);
+
+    const signBack = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(1.34, 0.94), signFaceMat));
+    signBack.rotation.y = Math.PI;
+    signBack.position.set(0, 1.38, -0.048);
+    signGroup.add(signBack);
+
+    // Placa educativa 2 (6 Pilares de Cidadania & Convivência) à direita-fundo do mascote
+    const signGroupR = new THREE.Group();
+    signGroupR.userData.noMerge = true;
+    signGroupR.position.set(1.56, 0.06, -0.92);
+    signGroupR.rotation.y = -0.34;
+    plazaGroup.add(signGroupR);
+
+    [-0.5, 0.5].forEach((px) => {
+      const post = tagProerd(new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.044, 1.66, 10), postMat));
+      post.position.set(px, 0.83, 0);
+      post.castShadow = true;
+      signGroupR.add(post);
+    });
+    const boardFrameR = tagProerd(
+      new THREE.Mesh(
+        new THREE.BoxGeometry(1.36, 0.98, 0.08),
+        new THREE.MeshStandardMaterial({ color: 0x2d6a4f, roughness: 0.55 })
+      )
+    );
+    boardFrameR.position.set(0, 1.36, 0);
+    boardFrameR.castShadow = true;
+    signGroupR.add(boardFrameR);
+
+    const pillarsCv = document.createElement('canvas');
+    pillarsCv.width = 512;
+    pillarsCv.height = 360;
+    const rCtx = pillarsCv.getContext('2d');
+    if (rCtx) {
+      rCtx.fillStyle = '#0f1f17';
+      rCtx.fillRect(0, 0, 512, 360);
+      rCtx.fillStyle = '#2d6a4f';
+      rCtx.fillRect(0, 0, 512, 74);
+      rCtx.fillStyle = '#86efac';
+      rCtx.fillRect(0, 74, 512, 6);
+      rCtx.textAlign = 'center';
+      rCtx.textBaseline = 'middle';
+      rCtx.fillStyle = '#f5efe2';
+      rCtx.font = '800 28px "Plus Jakarta Sans", Arial, sans-serif';
+      rCtx.fillText('PILARES PARA A VIDA', 256, 38);
+
+      const items = [
+        '• Prevenção ao uso de drogas',
+        '• Escolhas responsáveis no dia a dia',
+        '• Saber lidar com pressão de grupo',
+        '• Respeito, diálogo e cidadania',
+        '• Amizades verdadeiras e saudáveis',
+        '• Convivência escolar positiva',
+      ];
+      rCtx.textAlign = 'left';
+      rCtx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+      items.forEach((txt, i) => {
+        const y = 118 + i * 38;
+        rCtx.fillStyle = i % 2 === 0 ? '#f5efe2' : '#d1fae5';
+        rCtx.fillText(txt, 40, y);
+      });
+    }
+    const pillarsTex = new THREE.CanvasTexture(pillarsCv);
+    pillarsTex.colorSpace = THREE.SRGBColorSpace;
+    pillarsTex.anisotropy = maxAnisotropy;
+    const pillarsMat = new THREE.MeshStandardMaterial({ map: pillarsTex, roughness: 0.45 });
+    const pillarsFront = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(1.26, 0.88), pillarsMat));
+    pillarsFront.position.set(0, 1.36, 0.044);
+    signGroupR.add(pillarsFront);
+    const pillarsBack = tagProerd(new THREE.Mesh(new THREE.PlaneGeometry(1.26, 0.88), pillarsMat));
+    pillarsBack.rotation.y = Math.PI;
+    pillarsBack.position.set(0, 1.36, -0.044);
+    signGroupR.add(pillarsBack);
+
+    // Colisões discretas apenas nos objetos sólidos do Espaço PROERD (circulação livre no piso)
+    col(mx - 0.82, mx + 0.82, mz - 0.82, mz + 0.82, 0, 2.3);
+    const [slx, slz] = toWorld(-1.68, -0.32);
+    col(slx - 0.65, slx + 0.65, slz - 0.45, slz + 0.45, 0, 2.0);
+    const [srx, srz] = toWorld(1.56, -0.92);
+    col(srx - 0.6, srx + 0.6, srz - 0.45, srz + 0.45, 0, 2.0);
+    const [bx, bz] = toWorld(2.26, 0.08);
+    col(bx - 0.42, bx + 0.42, bz - 0.72, bz + 0.72, 0, 0.9);
+
+    proerdMascot = {
+      pos: { x: mx, z: mz },
+      root,
+      bodyGroup,
+      headGroup,
+      armRPivot,
+      armLPivot,
+      tailPivot,
+    };
+  }
+
+  // Indicadores 3D flutuantes discretos (substituem os antigos círculos grandes no chão!)
+  // As marcações pintadas das quadras esportivas foram mantidas intactas.
   const interactPads: InteractPadRef[] = [];
   const footballMarkers: { courtIndex: 0 | 1; x: number; z: number }[] = [
     { courtIndex: 0, x: -24.0, z: -21.2 },
     { courtIndex: 1, x: -36.5, z: -21.6 },
   ];
   {
-    const padGroup = new THREE.Group();
-    padGroup.userData.noMerge = true;
-    S.add(padGroup);
+    const markerGroup = new THREE.Group();
+    markerGroup.userData.noMerge = true;
+    S.add(markerGroup);
 
-    const addInteractPad = (x: number, z: number, y: number, radius: number, colorHex: number) => {
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
+    const markerTexCache = new Map<string, THREE.CanvasTexture>();
+    const getMarkerTexture = (accentHex: string, glyph: string): THREE.CanvasTexture => {
+      const key = `${accentHex}:${glyph}`;
+      const existing = markerTexCache.get(key);
+      if (existing) return existing;
+
+      const cv = document.createElement('canvas');
+      cv.width = 128;
+      cv.height = 128;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 128, 128);
+        // Losango suave com sombra discreta
+        ctx.save();
+        ctx.translate(64, 54);
+        ctx.rotate(Math.PI / 4);
+        ctx.fillStyle = 'rgba(11, 28, 20, 0.88)';
+        ctx.strokeStyle = accentHex;
+        ctx.lineWidth = 6;
+        const s = 34;
+        const r = 10;
+        ctx.beginPath();
+        ctx.moveTo(-s + r, -s);
+        ctx.lineTo(s - r, -s);
+        ctx.quadraticCurveTo(s, -s, s, -s + r);
+        ctx.lineTo(s, s - r);
+        ctx.quadraticCurveTo(s, s, s - r, s);
+        ctx.lineTo(-s + r, s);
+        ctx.quadraticCurveTo(-s, s, -s, s - r);
+        ctx.lineTo(-s, -s + r);
+        ctx.quadraticCurveTo(-s, -s, -s + r, -s);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+
+        // Seta/chevron sutil apontando para baixo
+        ctx.fillStyle = accentHex;
+        ctx.beginPath();
+        ctx.moveTo(54, 102);
+        ctx.lineTo(74, 102);
+        ctx.lineTo(64, 118);
+        ctx.closePath();
+        ctx.fill();
+
+        // Glifo central limpo
+        ctx.fillStyle = '#f5efe2';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 32px "Plus Jakarta Sans", Arial, sans-serif';
+        ctx.fillText(glyph, 64, 55);
+      }
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      markerTexCache.set(key, tex);
+      return tex;
+    };
+
+    const addFloatingMarker = (
+      x: number,
+      z: number,
+      baseY: number,
+      accentHex: string,
+      glyph: string,
+      maxDist = 10.5,
+      baseScale = 0.46
+    ) => {
+      const mat = new THREE.SpriteMaterial({
+        map: getMarkerTexture(accentHex, glyph),
         transparent: true,
-        opacity: 0.45,
-        side: THREE.DoubleSide,
+        opacity: 0,
         depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
       });
-      const mesh = new THREE.Mesh(new THREE.RingGeometry(radius - 0.14, radius, 26), mat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(x, y, z);
-      mesh.userData.keep = true;
-      padGroup.add(mesh);
-      interactPads.push({ mesh, mat, x, z, baseOpacity: 0.45 });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x, baseY, z);
+      sprite.scale.set(baseScale, baseScale, 1);
+      sprite.visible = false;
+      sprite.userData.keep = true;
+      markerGroup.add(sprite);
+      interactPads.push({
+        mesh: sprite,
+        mat,
+        x,
+        baseY,
+        z,
+        baseScale,
+        baseOpacity: 0.92,
+        maxDist,
+        phase: interactPads.length * 0.95,
+      });
     };
 
     // Portões e entradas
-    addInteractPad(17.7, 57.5, 0.068, 1.05, 0x3f7a2a);
-    addInteractPad(-37.0, -14.8, 0.036, 1.05, 0x2f6fa8);
-    addInteractPad(-20.7, 11.4, 0.068, 0.95, 0x3f7a2a);
-    addInteractPad(-46.35, 11.4, 0.068, 0.95, 0x2f6fa8);
-    addInteractPad(-47.5, 8.7, 0.068, 0.72, 0x2f6fa8);
-    // Sino da escola
-    addInteractPad(bellPos.x + 0.2, bellPos.z + 1.05, 0.036, 0.85, 0xd4a017);
-    // Composteira e Torre d'água
-    addInteractPad(compostPos.x, compostPos.z + 1.35, 0.036, 0.95, 0x8a5a2b);
-    addInteractPad(8.1, 6.2, 0.105, 0.95, 0x2f6fa8);
+    addFloatingMarker(18.1, 57.5, 1.85, '#86efac', 'E', 10);
+    addFloatingMarker(-37.0, -15.4, 1.85, '#7dd3fc', 'E', 10);
+    addFloatingMarker(-20.7, 10.75, 1.9, '#86efac', 'E', 10);
+    addFloatingMarker(-46.35, 10.75, 1.9, '#7dd3fc', 'E', 10);
+    addFloatingMarker(-48.0, 8.7, 1.82, '#7dd3fc', 'E', 8);
+    // Espaço PROERD (Leão Daren no pátio central)
+    addFloatingMarker(proerdMascot.pos.x, proerdMascot.pos.z, 2.55, '#facc15', '!', 14, 0.54);
+    // Sino escolar
+    addFloatingMarker(bellPos.x + 0.15, bellPos.z + 0.25, 2.15, '#e9c46a', 'E', 9);
+    // Composteira e Torre de água
+    addFloatingMarker(compostPos.x, compostPos.z, 1.65, '#d4a373', 'E', 10);
+    addFloatingMarker(7.4, 6.8, 1.95, '#7dd3fc', 'E', 10);
     // Lousas dentro das Salas 1 e 2
-    addInteractPad(-16.9, -5.5, 0.125, 0.95, 0x2e7d32);
-    addInteractPad(-16.9, 6.3, 0.125, 0.95, 0x2e7d32);
-    // Marcadores de posição do Futebol nas 2 quadras
-    addInteractPad(-24.0, -21.2, 0.095, 1.0, 0xf2c230);
-    addInteractPad(-36.5, -21.6, 0.036, 0.95, 0xf2c230);
+    addFloatingMarker(-16.5, -5.5, 2.35, '#86efac', 'E', 8.5, 0.42);
+    addFloatingMarker(-16.5, 6.3, 2.35, '#86efac', 'E', 8.5, 0.42);
+    // Escolha de time/posição nas 2 quadras
+    addFloatingMarker(-24.0, -21.2, 1.7, '#facc15', 'E', 11);
+    addFloatingMarker(-36.5, -21.6, 1.7, '#facc15', 'E', 11);
   }
 
   return {
@@ -2819,6 +3566,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     compostPos,
     bellPos,
     bellPivot,
+    proerdMascot,
     interactPads,
     colliders: COL,
     telhado,

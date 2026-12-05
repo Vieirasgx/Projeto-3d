@@ -99,17 +99,32 @@ function sanitizeLikes(raw: Record<string, number>): Record<string, number> {
 }
 
 function sanitizeStrokes(raw: SprayStroke[]): SprayStroke[] {
-  return raw.slice(-350).map((s, idx) => ({
-    id: String(s.id || `sp_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `sp_${idx}`,
-    x: Number(clampNum(s.x, -50, 22).toFixed(3)),
-    y: Number(clampNum(s.y, 0.02, 12).toFixed(3)),
-    z: Number(clampNum(s.z, -51, 63).toFixed(3)),
-    nx: Number(clampNum(s.nx, -1, 1).toFixed(3)),
-    ny: Number(clampNum(s.ny, -1, 1).toFixed(3)),
-    nz: Number(clampNum(s.nz, -1, 1).toFixed(3)),
-    color: sanitizeHexColor(s.color),
-    size: Number(clampNum(s.size, 0.08, 0.65).toFixed(3)),
-  }));
+  return raw.slice(-450).map((s, idx) => {
+    const out: SprayStroke = {
+      id: String(s.id || `sp_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || `sp_${idx}`,
+      x: Number(clampNum(s.x, -66, 22).toFixed(3)),
+      y: Number(clampNum(s.y, 0.02, 12).toFixed(3)),
+      z: Number(clampNum(s.z, -51, 63).toFixed(3)),
+      nx: Number(clampNum(s.nx, -1, 1).toFixed(3)),
+      ny: Number(clampNum(s.ny, -1, 1).toFixed(3)),
+      nz: Number(clampNum(s.nz, -1, 1).toFixed(3)),
+      color: sanitizeHexColor(s.color),
+      size: Number(clampNum(s.size, 0.08, 0.65).toFixed(3)),
+    };
+    if (
+      typeof s.px === 'number' &&
+      Number.isFinite(s.px) &&
+      typeof s.py === 'number' &&
+      Number.isFinite(s.py) &&
+      typeof s.pz === 'number' &&
+      Number.isFinite(s.pz)
+    ) {
+      out.px = Number(clampNum(s.px, -66, 22).toFixed(3));
+      out.py = Number(clampNum(s.py, 0.02, 12).toFixed(3));
+      out.pz = Number(clampNum(s.pz, -51, 63).toFixed(3));
+    }
+    return out;
+  });
 }
 
 function sanitizePodiumEntries(raw: CloudPodiumEntry[]): CloudPodiumEntry[] {

@@ -7,6 +7,7 @@ import {
   AvatarPose,
   CAMERA_PRESETS,
   CameraPresetKey,
+  DEFAULT_SKIN_COLOR,
   DoorGroup,
   FootballPosition,
   FootballScores,
@@ -24,11 +25,11 @@ import {
   SPRAY_COLORS,
   SaveCelebrationType,
   SkyPreset,
-  SoundTrackId,
   SprayStroke,
   TOUR_STOPS,
 } from './data';
-import { SoundEngine } from './soundEngine';
+import { applyAvatarSkinTone, buildStylizedAvatar, disposeAvatarGroup } from './avatarBuilder';
+import { AudioSettings, SoundEngine } from './soundEngine';
 import {
   BallData,
   PodiumEntryVisual,
@@ -39,6 +40,13 @@ import {
   createNameLabelSprite,
   createTextSprite,
 } from './worldBuilder';
+import {
+  CameraSettings,
+  DEFAULT_CAMERA_SETTINGS,
+  loadCameraSettings,
+  sanitizeCameraSettings,
+  saveCameraSettings,
+} from './cameraSettings';
 
 export interface EngineHudState {
   mode: NavMode;
@@ -60,6 +68,10 @@ export interface EngineHudState {
   sprayCount: number;
   canUndoSpray: boolean;
   photoMode: boolean;
+  thirdPerson: boolean;
+  cameraLocked: boolean;
+  sprinting: boolean;
+  stamina: number;
   isReacting: boolean;
   nearbySpaceId: string | null;
   activeCourt: 0 | 1 | null;
@@ -68,7 +80,11 @@ export interface EngineHudState {
   ownGoalAimed: boolean;
   pointerLocked: boolean;
   pointerLockAuto: boolean;
+  pointerLockSupported: boolean;
+  pointerLockFailed: boolean;
+  touchpadGlideActive: boolean;
   mouseSensitivity: number;
+  cameraSettings: CameraSettings;
   isSitting: boolean;
   seedsCollected: number;
   totalSeeds: number;
@@ -86,12 +102,15 @@ export interface EngineHudState {
   ballGravity: 'normal' | 'lua' | 'turbo';
   qualityMode: QualityMode;
   effectiveQuality: 'leve' | 'alto';
+  shadowsEnabled: boolean;
 }
 
 export interface EngineCallbacks {
   onHudUpdate: (hud: EngineHudState) => void;
+  onLiveMetrics?: (yawDeg: number, stamina: number, sprinting: boolean) => void;
   onToast: (message: string) => void;
   onPhaseChange?: (phase: AppPhase) => void;
+  onPointerLockEscaped?: () => void;
   onTourCaptionChange?: (text: string, index: number, total: number) => void;
   onOpenTire: (index: number) => void;
   onOpenWaterTower: () => void;
@@ -99,6 +118,7 @@ export interface EngineCallbacks {
   onOpenExhibition: (projectId: string) => void;
   onOpenCompostChallenge?: () => void;
   onOpenFootballModal?: (courtIndex: 0 | 1) => void;
+  onOpenProerd?: () => void;
   onSeedCollected?: (seedId: string, label: string) => void;
   onArriveTourStop: (stopIndex: number) => void;
   onCompleteAllPois: () => void;
@@ -197,11 +217,17 @@ interface AvatarRig {
   armRPivot: THREE.Group;
   handLPivot: THREE.Group;
   handRPivot: THREE.Group;
+  fingersLPivot: THREE.Group;
+  fingersRPivot: THREE.Group;
+  thumbLPivot: THREE.Group;
+  thumbRPivot: THREE.Group;
   thumbL: THREE.Mesh;
   thumbR: THREE.Mesh;
   legLPivot: THREE.Group;
   legRPivot: THREE.Group;
   bodyMat: THREE.MeshStandardMaterial;
+  skinMat: THREE.MeshStandardMaterial;
+  earInnerMat: THREE.MeshStandardMaterial;
   hatMat: THREE.MeshStandardMaterial;
   nameSprite: THREE.Sprite;
   emoteSprite: THREE.Sprite | null;
@@ -218,6 +244,7 @@ interface AvatarRig {
   tyaw: number;
   name: string;
   color: string;
+  skinColor: string;
   gender: AvatarGender;
   isAdmin: boolean;
 }
@@ -280,10 +307,12 @@ const TEMP_QUAT = new THREE.Quaternion();
 const TEMP_POS = new THREE.Vector3();
 const TEMP_SCALE = new THREE.Vector3();
 const TEMP_MAT4 = new THREE.Matrix4();
+const TEMP_BASIS = new THREE.Matrix4();
 const TEMP_NORMAL_MAT = new THREE.Matrix3();
 const TEMP_HIT_NORMAL = new THREE.Vector3();
 const TEMP_TANGENT = new THREE.Vector3();
-const MAX_SPRAY_DECALS = 550;
+const TEMP_BITANGENT = new THREE.Vector3();
+const MAX_SPRAY_DECALS = 900;
 
 function clamp(v: number, a: number, b: number): number {
   return Math.max(a, Math.min(b, v));
@@ -319,31 +348,72 @@ function detectSoftwareGl(): boolean {
   }
 }
 
-function createSprayTexture(): THREE.CanvasTexture {
+function sprayEdgeAlpha(distFromCenter: number, grainSeed: number): number {
+  // Solid paint core up to 24.5px (of 32px half-size) + tight subtle aerosol edge (no floating outer dots)
+  if (distFromCenter <= 24.5) return 1;
+  if (distFromCenter >= 30.8) return 0;
+  const t = (distFromCenter - 24.5) / (30.8 - 24.5);
+  const base = 1 - t * t * (3 - 2 * t);
+  const hash = Math.sin(grainSeed * 127.1) * 43758.5453;
+  const noise = hash - Math.floor(hash);
+  const grain = (noise - 0.5) * 0.28 * Math.sin(t * Math.PI);
+  return Math.max(0, Math.min(1, base + grain));
+}
+
+function createSprayCapTexture(): THREE.CanvasTexture {
   const cv = document.createElement('canvas');
   cv.width = 64;
   cv.height = 64;
   const ctx = cv.getContext('2d');
   if (ctx) {
-    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 29);
-    grad.addColorStop(0, 'rgba(255,255,255,1)');
-    grad.addColorStop(0.6, 'rgba(255,255,255,0.95)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 64);
-
-    ctx.fillStyle = '#ffffff';
-    for (let i = 0; i < 16; i++) {
-      const ang = (i * 2.39996) % (Math.PI * 2);
-      const dist = 16 + (i % 4) * 3.1;
-      const r = 1.3 + (i % 3) * 0.7;
-      ctx.beginPath();
-      ctx.arc(32 + Math.cos(ang) * dist, 32 + Math.sin(ang) * dist, r, 0, Math.PI * 2);
-      ctx.fill();
+    const img = ctx.createImageData(64, 64);
+    const d = img.data;
+    for (let y = 0; y < 64; y++) {
+      const dy = y + 0.5 - 32;
+      for (let x = 0; x < 64; x++) {
+        const dx = x + 0.5 - 32;
+        const r = Math.hypot(dx, dy);
+        const a = sprayEdgeAlpha(r, x * 19.3 + y * 37.7);
+        const idx = (y * 64 + x) * 4;
+        d[idx] = 255;
+        d[idx + 1] = 255;
+        d[idx + 2] = 255;
+        d[idx + 3] = Math.round(a * 255);
+      }
     }
+    ctx.putImageData(img, 0, 0);
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSprayRibbonTexture(): THREE.CanvasTexture {
+  const cv = document.createElement('canvas');
+  cv.width = 64;
+  cv.height = 64;
+  const ctx = cv.getContext('2d');
+  if (ctx) {
+    const img = ctx.createImageData(64, 64);
+    const d = img.data;
+    for (let y = 0; y < 64; y++) {
+      const dy = Math.abs(y + 0.5 - 32);
+      for (let x = 0; x < 64; x++) {
+        // Horizontal continuity along u with identical vertical width profile to cap texture
+        const a = sprayEdgeAlpha(dy, x * 23.1 + y * 41.9);
+        const idx = (y * 64 + x) * 4;
+        d[idx] = 255;
+        d[idx + 1] = 255;
+        d[idx + 2] = 255;
+        d[idx + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   return tex;
 }
 
@@ -388,18 +458,38 @@ export class HortaEngine {
   private jumpVy = 0;
   private keys: Record<string, boolean> = {};
 
-  // Third-person Photo Mode & Local Avatar
+  // Third-person Explore (off by default — 1st-person explore), Photo Mode & Local Avatar
+  private thirdPerson = false;
+  private cameraLocked = false;
+  private avatarFacingYaw = -Math.PI / 2;
+  private camSmoothDist = 3.9;
+  private sprintHeld = false;
+  private sprintToggled = false;
+  private sprintingActive = false;
+  private stamina = 100;
+  private staminaExhausted = false;
+  private baseFov = 50;
+  private lastMetricYaw = -999;
+  private lastMetricStam = -1;
+  private lastMetricSprint = false;
   private photoMode = false;
   private reactionCamUntil = 0;
   private photoYaw = -Math.PI / 2 + 0.35;
   private photoPit = 0.25;
   private photoDist = 4.2;
-  private localProfile: { name: string; color: string; gender: AvatarGender } = {
+  private localProfile: {
+    name: string;
+    color: string;
+    skinColor: string;
+    gender: AvatarGender;
+  } = {
     name: 'Visitante',
-    color: '#e07a1f',
+    color: '#181a1f',
+    skinColor: DEFAULT_SKIN_COLOR,
     gender: 'masculino',
   };
   private localAvatar: AvatarRig | null = null;
+  private shadowsEnabled = true;
 
   // Admin God-Mode State
   private isAdmin = false;
@@ -431,7 +521,20 @@ export class HortaEngine {
   private paintingPointerId: number | null = null;
   private pointerLocked = false;
   private pointerLockAuto = true;
-  private mouseSensitivity = 1.0;
+  private pointerLockSupported = true;
+  private pointerLockFailed = false;
+  private pointerLockEnteredAt = 0;
+  private programmaticUnlock = false;
+  private touchpadGlideActive = false;
+  private lastGlideX: number | null = null;
+  private lastGlideY: number | null = null;
+  private lastGlideMoveAt = 0;
+  private glideEdgeDir = 0;
+  private pendingYawDelta = 0;
+  private pendingPitDelta = 0;
+  private inputBlocked = false;
+  private mouseSensitivity = 0.95;
+  private cameraSettings: CameraSettings = { ...DEFAULT_CAMERA_SETTINGS };
   private isLockedPainting = false;
   private lockedSprayForceErase = false;
   private mobileSprayHold = false;
@@ -442,6 +545,7 @@ export class HortaEngine {
   private lastSpraySfxAt = 0;
   private lastSprayFailToastAt = 0;
   private lastSprayPoint: THREE.Vector3 | null = null;
+  private lastSprayNormal: THREE.Vector3 | null = null;
   private sprayPreviewAccum = 0;
   private raycaster = new THREE.Raycaster();
 
@@ -458,6 +562,13 @@ export class HortaEngine {
   private lastPodiumSig = '';
   private rainOn = false;
   private tourTween: CameraTween | null = null;
+  private presentationCam: {
+    pos: THREE.Vector3;
+    look: THREE.Vector3;
+    curLook: THREE.Vector3;
+    fov: number;
+    initialized: boolean;
+  } | null = null;
   private score = 0;
   private goals = 0;
   private lastGoalAt = 0;
@@ -486,12 +597,14 @@ export class HortaEngine {
   private lastCompostTime = 0;
   private lastBellTime = 0;
   private bellSwingTimer = 0;
+  private proerdPledged = false;
+  private proerdCelebrateUntil = 0;
   private actions: ProximityAction[] = [];
   private ballActions: ProximityAction[] = [];
   private currentContextAction: ProximityAction | null = null;
   private nearbySpaceId: string | null = null;
 
-  // Spray Paint State (Single InstancedMesh for 1 draw call & zero angle flicker)
+  // Spray Paint State (Dual InstancedMesh: seamless circular joint caps + continuous oriented ribbons)
   private hasSpray = false;
   private sprayActive = false;
   private sprayMode: 'paint' | 'erase' = 'paint';
@@ -504,6 +617,9 @@ export class HortaEngine {
     x: number;
     y: number;
     z: number;
+    px?: number;
+    py?: number;
+    pz?: number;
     nx: number;
     ny: number;
     nz: number;
@@ -517,7 +633,9 @@ export class HortaEngine {
   private localSprayUndoIds: number[] = [];
   private sprayGeo = new THREE.PlaneGeometry(1, 1);
   private sprayMat: THREE.MeshLambertMaterial;
+  private sprayRibbonMat: THREE.MeshLambertMaterial;
   private sprayInstancedMesh: THREE.InstancedMesh;
+  private sprayRibbonInstancedMesh: THREE.InstancedMesh;
   private sprayPreviewGroup: THREE.Group;
   private sprayPreviewOuterMat: THREE.MeshBasicMaterial;
   private sprayPreviewInnerMat: THREE.MeshBasicMaterial;
@@ -539,6 +657,8 @@ export class HortaEngine {
   private onResizeBound: () => void;
   private onOrientationBound: () => void;
   private onWindowBlurBound: () => void;
+  private onVisibilityChangeBound: () => void;
+  private onCanvasMouseLeaveBound: () => void;
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
   private onPointerDownBound: (e: PointerEvent) => void;
@@ -565,16 +685,24 @@ export class HortaEngine {
       if (savedQ === 'auto' || savedQ === 'leve' || savedQ === 'alto') {
         this.qualityMode = savedQ;
       }
-      const savedSens = Number(localStorage.getItem('horta_mouse_sens'));
-      if (Number.isFinite(savedSens) && savedSens >= 0.25 && savedSens <= 2.5) {
-        this.mouseSensitivity = savedSens;
+      this.cameraSettings = loadCameraSettings();
+      this.mouseSensitivity = this.cameraSettings.sensitivityX;
+      this.pointerLockAuto = this.cameraSettings.pointerLockAuto;
+      if (localStorage.getItem('horta_proerd_pledge') === '1') {
+        this.proerdPledged = true;
       }
-      const savedLock = localStorage.getItem('horta_pointer_lock');
-      if (savedLock === '0') {
-        this.pointerLockAuto = false;
+      const savedShadows = localStorage.getItem('horta_shadows_enabled');
+      if (savedShadows === '0') {
+        this.shadowsEnabled = false;
+      } else if (savedShadows === '1') {
+        this.shadowsEnabled = !this.isSoftwareGl;
+      } else {
+        this.shadowsEnabled = !this.isSoftwareGl;
       }
     } catch {
       this.qualityMode = 'auto';
+      this.cameraSettings = { ...DEFAULT_CAMERA_SETTINGS };
+      this.shadowsEnabled = !this.isSoftwareGl;
     }
     this.effectiveQuality =
       this.qualityMode === 'auto'
@@ -609,11 +737,11 @@ export class HortaEngine {
       this.effectiveQuality === 'leve' ? 1024 : 1536
     );
 
-    const sprayTex = createSprayTexture();
+    const sprayCapTex = createSprayCapTexture();
     this.sprayMat = new THREE.MeshLambertMaterial({
-      map: sprayTex,
+      map: sprayCapTex,
       color: 0xffffff,
-      alphaTest: 0.18,
+      alphaTest: 0.28,
       transparent: false,
       depthWrite: true,
       polygonOffset: true,
@@ -626,6 +754,28 @@ export class HortaEngine {
     this.sprayInstancedMesh.receiveShadow = false;
     this.sprayInstancedMesh.frustumCulled = false;
     this.world.scene.add(this.sprayInstancedMesh);
+
+    const sprayRibbonTex = createSprayRibbonTexture();
+    this.sprayRibbonMat = new THREE.MeshLambertMaterial({
+      map: sprayRibbonTex,
+      color: 0xffffff,
+      alphaTest: 0.28,
+      transparent: false,
+      depthWrite: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.sprayRibbonInstancedMesh = new THREE.InstancedMesh(
+      this.sprayGeo,
+      this.sprayRibbonMat,
+      MAX_SPRAY_DECALS + 10
+    );
+    this.sprayRibbonInstancedMesh.count = 0;
+    this.sprayRibbonInstancedMesh.castShadow = false;
+    this.sprayRibbonInstancedMesh.receiveShadow = false;
+    this.sprayRibbonInstancedMesh.frustumCulled = false;
+    this.world.scene.add(this.sprayRibbonInstancedMesh);
 
     // 3D surface preview reticle for Spray Paint / Eraser
     this.sprayPreviewGroup = new THREE.Group();
@@ -679,6 +829,7 @@ export class HortaEngine {
     const cv = this.renderer.domElement;
     cv.tabIndex = 0;
     cv.style.touchAction = 'none';
+    this.pointerLockSupported = typeof cv.requestPointerLock === 'function';
 
     this.onResizeBound = () => this.handleResize();
     this.onOrientationBound = () => {
@@ -689,19 +840,17 @@ export class HortaEngine {
       }, 180);
     };
     this.onWindowBlurBound = () => {
-      this.keys = {};
-      this.pointers.clear();
-      this.paintingPointerId = null;
-      this.isLockedPainting = false;
-      this.lockedSprayForceErase = false;
-      this.mobileSprayHold = false;
-      this.activeSprayBatchId = null;
-      this.lastSprayPoint = null;
-      this.pinchMid = null;
-      this.pinchDist = 0;
-      this.jx = 0;
-      this.jy = 0;
-      this.verticalMove = 0;
+      this.clearInputs(true);
+    };
+    this.onVisibilityChangeBound = () => {
+      if (document.hidden) {
+        this.clearInputs(true);
+      }
+    };
+    this.onCanvasMouseLeaveBound = () => {
+      this.lastGlideX = null;
+      this.lastGlideY = null;
+      this.glideEdgeDir = 0;
     };
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => {
@@ -731,32 +880,80 @@ export class HortaEngine {
       }
     };
     this.onPointerLockChangeBound = () => {
+      const wasLocked = this.pointerLocked;
       const locked = document.pointerLockElement === this.renderer.domElement;
       this.pointerLocked = locked;
       this.pointers.clear();
       this.paintingPointerId = null;
       this.downPos = null;
-      if (!locked) {
-        this.isLockedPainting = false;
-        this.lockedSprayForceErase = false;
-        this.activeSprayBatchId = null;
-        this.lastSprayPoint = null;
+      this.pendingYawDelta = 0;
+      this.pendingPitDelta = 0;
+      this.lastGlideX = null;
+      this.lastGlideY = null;
+      this.glideEdgeDir = 0;
+
+      if (locked) {
+        this.pointerLockEnteredAt = performance.now();
+        this.pointerLockFailed = false;
+        this.touchpadGlideActive = false;
+        try {
+          this.renderer.domElement.focus({ preventScroll: true });
+        } catch {
+          // Ignore focus errors in sandboxed iframes
+        }
+      } else {
+        const programmatic = this.programmaticUnlock;
+        this.programmaticUnlock = false;
+        this.clearInputs(false);
+        if (
+          wasLocked &&
+          !programmatic &&
+          this.phase === 'play' &&
+          this.mode === 'e' &&
+          !this.inputBlocked &&
+          document.hasFocus()
+        ) {
+          if (this.reactionCamUntil > 0 || this.photoMode) {
+            this.cancelReaction();
+          } else {
+            this.callbacks.onPointerLockEscaped?.();
+          }
+        }
       }
       this.emitHud();
     };
     this.onPointerLockErrorBound = () => {
       this.pointerLocked = false;
+      this.pointerLockFailed = true;
+      if (
+        this.cameraSettings.touchpadGlideFallback &&
+        this.phase === 'play' &&
+        this.mode === 'e' &&
+        !this.photoMode &&
+        !this.inputBlocked
+      ) {
+        this.touchpadGlideActive = true;
+        this.lastGlideX = null;
+        this.lastGlideY = null;
+        this.callbacks.onToast('Modo deslize contínuo ativado no touchpad.');
+      }
       this.emitHud();
     };
     this.onWheelBound = (e) => {
       e.preventDefault();
-      if (this.phase === 'tour' || this.phase === 'gate') return;
+      if (this.phase === 'tour' || this.phase === 'gate' || this.presentationCam) return;
+      // Avoid accidental two-finger Chromebook touchpad scroll warping player position in 1st-person
+      if (this.mode === 'e' && !this.photoMode) return;
       this.zoom(1 + e.deltaY * 0.001);
       this.updateCamera();
     };
-    this.onContextMenuBound = (e) => e.preventDefault();
+    this.onContextMenuBound = (e) => {
+      e.preventDefault();
+      this.clearInputs(false);
+    };
     this.onContextLostBound = (e) => {
       e.preventDefault();
+      this.clearInputs(true);
       this.callbacks.onContextLostChange?.(true);
     };
     this.onContextRestoredBound = () => {
@@ -772,12 +969,15 @@ export class HortaEngine {
     window.addEventListener('orientationchange', this.onOrientationBound);
     window.visualViewport?.addEventListener('resize', this.onResizeBound);
     window.addEventListener('blur', this.onWindowBlurBound);
+    window.addEventListener('pagehide', this.onWindowBlurBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('mouseup', this.onMouseUpBound);
     document.addEventListener('mousemove', this.onMouseMoveBound);
     document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
     document.addEventListener('pointerlockerror', this.onPointerLockErrorBound);
+    cv.addEventListener('mouseleave', this.onCanvasMouseLeaveBound);
     cv.addEventListener('contextmenu', this.onContextMenuBound);
     cv.addEventListener('pointerdown', this.onPointerDownBound);
     cv.addEventListener('pointermove', this.onPointerMoveBound);
@@ -1033,6 +1233,21 @@ export class HortaEngine {
       run: () => this.ringSchoolBell(),
     });
 
+    addAction({
+      x: this.world.proerdMascot.pos.x + 0.5,
+      z: this.world.proerdMascot.pos.z + 1.15,
+      r: 4.1,
+      kind: 'proerd',
+      label: () =>
+        this.proerdPledged
+          ? 'Conversar com o Leão Daren (PROERD)'
+          : 'Conversar com o Leão Daren · PROERD (+10 pts)',
+      run: () => {
+        this.sound.playChime();
+        this.callbacks.onOpenProerd?.();
+      },
+    });
+
     this.world.footballMarkers.forEach((fm) => {
       addAction({
         x: fm.x,
@@ -1086,13 +1301,26 @@ export class HortaEngine {
     this.renderer.setPixelRatio(
       isLight || this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.75)
     );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    const useShadows = !this.isSoftwareGl && this.shadowsEnabled;
+    this.renderer.shadowMap.enabled = useShadows;
+    this.world.dirLight.castShadow = useShadows;
     this.renderer.shadowMap.type = isLight ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
 
     this.world.rain.geometry.setDrawRange(0, isLight ? 450 : this.world.rainCount);
     // Keep vibrant color saturation of light mode without RoomEnvironment grey washout
     this.world.scene.environment = null;
+  }
+
+  public setShadowsEnabled(enabled: boolean) {
+    this.shadowsEnabled = !this.isSoftwareGl && Boolean(enabled);
+    try {
+      localStorage.setItem('horta_shadows_enabled', this.shadowsEnabled ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+    this.applyQualitySettings();
+    this.emitHud();
   }
 
   public setQualityMode(mode: QualityMode) {
@@ -1118,12 +1346,16 @@ export class HortaEngine {
     this.sound.unlock();
   }
 
-  public setSoundTrack(track: SoundTrackId) {
-    this.sound.setTrack(track);
+  public getAudioSettings(): AudioSettings {
+    return this.sound.getSettings();
   }
 
-  public getSoundTrack(): SoundTrackId {
-    return this.sound.getTrack();
+  public setAudioSettings(patch: Partial<AudioSettings>): AudioSettings {
+    return this.sound.updateSettings(patch);
+  }
+
+  public playUiClick() {
+    this.sound.playUiClick();
   }
 
   public setSoundMuted(muted: boolean) {
@@ -1301,6 +1533,57 @@ export class HortaEngine {
     return this.photoMode || (this.mode === 'e' && Date.now() < this.reactionCamUntil);
   }
 
+  private isExploreThirdPersonActive(): boolean {
+    return (
+      this.mode === 'e' &&
+      this.thirdPerson &&
+      !this.photoMode &&
+      !this.goalShot &&
+      !(this.isAdmin && this.adminInvisible) &&
+      !(this.sprayActive && this.hasSpray) &&
+      Date.now() >= this.reactionCamUntil
+    );
+  }
+
+  private computeSafeCameraDist(
+    ox: number,
+    oy: number,
+    oz: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    maxDist: number
+  ): number {
+    const steps = 14;
+    const pad = 0.26;
+    let safe = maxDist;
+    for (let s = 1; s <= steps; s++) {
+      const dist = (s / steps) * maxDist;
+      const px = ox + dirX * dist;
+      const py = oy + dirY * dist;
+      const pz = oz + dirZ * dist;
+      if (py < 0.38) {
+        safe = Math.max(0.95, ((s - 1) / steps) * maxDist);
+        break;
+      }
+      let blocked = false;
+      for (let i = 0; i < this.world.colliders.length; i++) {
+        const c = this.world.colliders[i];
+        if (c.d && c.d.t > 0.5) continue;
+        if (py < c.y0 - 0.1 || py > c.y1 + 0.1) continue;
+        if (px >= c.x0 - pad && px <= c.x1 + pad && pz >= c.z0 - pad && pz <= c.z1 + pad) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) {
+        safe = Math.max(0.85, ((s - 1) / steps) * maxDist);
+        break;
+      }
+    }
+    return safe;
+  }
+
   private updateCamera() {
     if (this.mode === 'o') {
       if (this.localAvatar) this.localAvatar.g.visible = false;
@@ -1314,12 +1597,47 @@ export class HortaEngine {
     } else if (this.isThirdPersonCamActive()) {
       this.resolveCollision();
       this.syncLocalAvatarPose();
-      const targetY = Math.max(0.6, this.eye.y - 0.55);
+      if (this.localAvatar) this.localAvatar.nameSprite.visible = true;
+      const targetY = Math.max(0.65, this.eye.y - 0.52);
       const camX = this.eye.x + Math.sin(this.photoYaw) * Math.cos(this.photoPit) * this.photoDist;
       const camY = Math.max(0.45, targetY + Math.sin(this.photoPit) * this.photoDist);
       const camZ = this.eye.z + Math.cos(this.photoYaw) * Math.cos(this.photoPit) * this.photoDist;
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(this.eye.x, targetY, this.eye.z);
+    } else if (this.isExploreThirdPersonActive()) {
+      this.resolveCollision();
+      this.syncLocalAvatarPose(this.avatarFacingYaw);
+      if (this.localAvatar) this.localAvatar.nameSprite.visible = false;
+      const pivotY = Math.max(0.95, this.eye.y - 0.14);
+      const backPitch = clamp(-this.pit + 0.19, -0.22, 0.98);
+      const dirX = -Math.sin(this.yaw) * Math.cos(backPitch);
+      const dirY = Math.sin(backPitch);
+      const dirZ = -Math.cos(this.yaw) * Math.cos(backPitch);
+      const shoulderOffset = this.cameraLocked || this.pointerLocked ? 0.34 : 0;
+      const rightX = -Math.cos(this.yaw) * shoulderOffset;
+      const rightZ = Math.sin(this.yaw) * shoulderOffset;
+      const desiredDist = this.cameraLocked || this.pointerLocked ? 3.55 : 4.05;
+      const safeDist = this.computeSafeCameraDist(
+        this.eye.x + rightX,
+        pivotY,
+        this.eye.z + rightZ,
+        dirX,
+        dirY,
+        dirZ,
+        desiredDist
+      );
+      this.camSmoothDist += (safeDist - this.camSmoothDist) * 0.28;
+      const finalDist = Math.min(safeDist, this.camSmoothDist);
+      const camX = this.eye.x + rightX + dirX * finalDist;
+      const camY = Math.max(0.48, pivotY + dirY * finalDist);
+      const camZ = this.eye.z + rightZ + dirZ * finalDist;
+      this.camera.position.set(camX, camY, camZ);
+      const lookDist = 14;
+      this.camera.lookAt(
+        this.eye.x + rightX * 0.4 + Math.sin(this.yaw) * Math.cos(this.pit) * lookDist,
+        pivotY + 0.08 + Math.sin(this.pit) * lookDist,
+        this.eye.z + rightZ * 0.4 + Math.cos(this.yaw) * Math.cos(this.pit) * lookDist
+      );
     } else {
       if (this.localAvatar) this.localAvatar.g.visible = false;
       this.resolveCollision();
@@ -1332,90 +1650,269 @@ export class HortaEngine {
     }
   }
 
-  private look(dx: number, dy: number, fromPointerLock = false) {
-    const sens = this.mouseSensitivity;
+  private look(dx: number, dy: number, continuous = false) {
+    const cs = this.cameraSettings;
+    const speed = cs.rotationSpeed;
+    const ySign = cs.invertY ? -1 : 1;
+
     if (this.mode === 'o') {
-      this.th -= this.inv * dx * 0.0072 * sens;
-      this.ph = clamp(this.ph - this.inv * dy * 0.0072 * sens, 0.02, 1.75);
+      this.th -= this.inv * dx * 0.0072 * cs.sensitivityX * speed;
+      this.ph = clamp(
+        this.ph - this.inv * dy * ySign * 0.0072 * cs.sensitivityY * speed,
+        0.02,
+        1.75
+      );
     } else if (this.isThirdPersonCamActive()) {
-      const k = (fromPointerLock ? 0.0028 : 0.0056) * sens;
-      this.photoYaw -= dx * k;
-      this.photoPit = clamp(this.photoPit + dy * k, -0.25, 1.15);
+      const base = (continuous ? 0.0028 : 0.0056) * speed;
+      this.photoYaw -= dx * base * cs.sensitivityX;
+      this.photoPit = clamp(this.photoPit + dy * ySign * base * cs.sensitivityY, -0.25, 1.15);
     } else {
-      const k = (fromPointerLock ? 0.0022 : 0.0046) * sens;
-      this.yaw -= dx * k;
-      this.pit = clamp(this.pit - dy * k, -1.45, 1.45);
+      const base = (continuous ? 0.0024 : 0.0046) * speed;
+      const dYaw = -dx * base * cs.sensitivityX;
+      const dPit = -dy * ySign * base * cs.sensitivityY;
+      if (cs.smoothing <= 0.01) {
+        this.yaw += dYaw;
+        const minPit = this.isExploreThirdPersonActive() ? -0.78 : -1.45;
+        const maxPit = this.isExploreThirdPersonActive() ? 0.48 : 1.45;
+        this.pit = clamp(this.pit + dPit, minPit, maxPit);
+        this.pendingYawDelta = 0;
+        this.pendingPitDelta = 0;
+      } else {
+        this.pendingYawDelta = clamp(this.pendingYawDelta + dYaw, -1.6, 1.6);
+        this.pendingPitDelta = clamp(this.pendingPitDelta + dPit, -1.2, 1.2);
+      }
     }
+  }
+
+  public setCameraSettings(patch: Partial<CameraSettings>) {
+    this.cameraSettings = sanitizeCameraSettings(patch, this.cameraSettings);
+    this.mouseSensitivity = this.cameraSettings.sensitivityX;
+    this.pointerLockAuto = this.cameraSettings.pointerLockAuto;
+    saveCameraSettings(this.cameraSettings);
+    if (!this.cameraSettings.pointerLockAuto && this.pointerLocked) {
+      this.exitPointerLock();
+    }
+    if (!this.cameraSettings.touchpadGlideFallback && this.touchpadGlideActive) {
+      this.touchpadGlideActive = false;
+      this.lastGlideX = null;
+      this.lastGlideY = null;
+      this.glideEdgeDir = 0;
+    }
+    this.emitHud();
+  }
+
+  public resetCameraSettings() {
+    this.cameraSettings = { ...DEFAULT_CAMERA_SETTINGS };
+    this.mouseSensitivity = this.cameraSettings.sensitivityX;
+    this.pointerLockAuto = this.cameraSettings.pointerLockAuto;
+    saveCameraSettings(this.cameraSettings);
+    this.emitHud();
   }
 
   public setMouseSensitivity(value: number) {
-    this.mouseSensitivity = clamp(Math.round(value * 20) / 20, 0.25, 2.5);
-    try {
-      localStorage.setItem('horta_mouse_sens', String(this.mouseSensitivity));
-    } catch {
-      // Ignore
-    }
-    this.emitHud();
+    const clean = clamp(Math.round(value * 20) / 20, 0.2, 2.5);
+    this.setCameraSettings({
+      sensitivityX: clean,
+      sensitivityY: clamp(Math.round(clean * 0.85 * 20) / 20, 0.2, 2.5),
+    });
   }
 
   public setPointerLockAuto(enabled: boolean) {
-    this.pointerLockAuto = enabled;
-    try {
-      localStorage.setItem('horta_pointer_lock', enabled ? '1' : '0');
-    } catch {
-      // Ignore
+    this.setCameraSettings({ pointerLockAuto: enabled });
+  }
+
+  public setTouchpadGlideActive(enabled: boolean) {
+    if (enabled && (this.mode !== 'e' || this.phase !== 'play' || this.photoMode || this.goalShot)) {
+      return;
     }
-    if (!enabled && this.pointerLocked) {
+    if (enabled && this.pointerLocked) {
       this.exitPointerLock();
+    }
+    this.touchpadGlideActive = enabled;
+    this.lastGlideX = null;
+    this.lastGlideY = null;
+    this.glideEdgeDir = 0;
+    this.pendingYawDelta = 0;
+    this.pendingPitDelta = 0;
+    if (enabled) {
+      try {
+        this.renderer.domElement.focus({ preventScroll: true });
+      } catch {
+        // Ignore
+      }
     }
     this.emitHud();
   }
 
+  public setInputBlocked(blocked: boolean) {
+    if (this.inputBlocked === blocked) return;
+    this.inputBlocked = blocked;
+    if (blocked) {
+      this.clearInputs(true);
+    }
+  }
+
+  public clearInputs(stopGlide = false) {
+    this.keys = {};
+    this.pointers.clear();
+    this.paintingPointerId = null;
+    this.isLockedPainting = false;
+    this.lockedSprayForceErase = false;
+    this.mobileSprayHold = false;
+    this.activeSprayBatchId = null;
+    this.lastSprayPoint = null;
+    this.pinchMid = null;
+    this.pinchDist = 0;
+    this.jx = 0;
+    this.jy = 0;
+    this.verticalMove = 0;
+    this.sprintHeld = false;
+    this.sprintingActive = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitDelta = 0;
+    this.lastGlideX = null;
+    this.lastGlideY = null;
+    this.glideEdgeDir = 0;
+    if (stopGlide && this.touchpadGlideActive) {
+      this.touchpadGlideActive = false;
+      this.emitHud();
+    }
+  }
+
   public requestPointerLock() {
-    if (this.mode !== 'e' || this.phase !== 'play' || this.photoMode || this.goalShot) return;
+    if (
+      this.mode !== 'e' ||
+      this.phase !== 'play' ||
+      this.photoMode ||
+      this.goalShot ||
+      this.inputBlocked
+    ) {
+      return;
+    }
     const cv = this.renderer.domElement;
     if (document.pointerLockElement === cv) return;
-    if (typeof cv.requestPointerLock !== 'function') return;
+    if (typeof cv.requestPointerLock !== 'function') {
+      this.pointerLockSupported = false;
+      if (this.cameraSettings.touchpadGlideFallback) {
+        this.setTouchpadGlideActive(true);
+        this.callbacks.onToast('Deslize no touchpad para girar a câmera.');
+      } else {
+        this.emitHud();
+      }
+      return;
+    }
     try {
       const maybePromise = cv.requestPointerLock() as unknown as Promise<void> | undefined;
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch(() => {
-          // Gracefully fall back to drag-to-look if sandboxed iframe denies lock
+          this.pointerLockFailed = true;
+          if (this.cameraSettings.touchpadGlideFallback && !this.inputBlocked) {
+            this.setTouchpadGlideActive(true);
+            this.callbacks.onToast('Modo deslize contínuo ativado no touchpad.');
+          } else {
+            this.emitHud();
+          }
         });
       }
     } catch {
-      // Ignore
+      this.pointerLockFailed = true;
+      if (this.cameraSettings.touchpadGlideFallback && !this.inputBlocked) {
+        this.setTouchpadGlideActive(true);
+        this.callbacks.onToast('Modo deslize contínuo ativado no touchpad.');
+      } else {
+        this.emitHud();
+      }
     }
   }
 
   public exitPointerLock() {
+    let changed = false;
     try {
       if (document.pointerLockElement === this.renderer.domElement) {
+        this.programmaticUnlock = true;
         document.exitPointerLock?.();
       }
     } catch {
-      // Ignore
+      this.programmaticUnlock = false;
     }
     if (this.pointerLocked) {
       this.pointerLocked = false;
-      this.isLockedPainting = false;
-      this.lockedSprayForceErase = false;
-      this.activeSprayBatchId = null;
-      this.lastSprayPoint = null;
+      changed = true;
+    }
+    if (this.touchpadGlideActive) {
+      this.touchpadGlideActive = false;
+      changed = true;
+    }
+    this.clearInputs(false);
+    if (changed) {
       this.emitHud();
     }
   }
 
   private handleDocumentMouseMove(e: MouseEvent) {
+    if (this.presentationCam) return;
+
     if (document.pointerLockElement === this.renderer.domElement) {
-      if (this.phase !== 'play' || this.goalShot) return;
+      if (this.phase !== 'play' || this.goalShot || this.inputBlocked) return;
+      // Suppress ChromeOS initial lock-entry warp spike right after acquiring Pointer Lock
+      if (
+        performance.now() - this.pointerLockEnteredAt < 75 &&
+        (Math.abs(e.movementX) > 45 || Math.abs(e.movementY) > 45)
+      ) {
+        return;
+      }
       // Ignore absurd browser pointer-lock warp spikes (>180px in one event)
       if (Math.abs(e.movementX) > 180 || Math.abs(e.movementY) > 180) return;
       const dx = clamp(e.movementX, -120, 120);
       const dy = clamp(e.movementY, -120, 120);
       if (dx === 0 && dy === 0) return;
       this.look(dx, dy, true);
-      this.updateCamera();
+      if (this.cameraSettings.smoothing <= 0.01) {
+        this.updateCamera();
+      }
+      return;
+    }
+
+    // Continuous touchpad glide fallback (no button hold needed when Pointer Lock is blocked/off)
+    if (
+      this.touchpadGlideActive &&
+      this.phase === 'play' &&
+      this.mode === 'e' &&
+      !this.photoMode &&
+      !this.goalShot &&
+      !this.inputBlocked
+    ) {
+      const overCanvas = e.target === this.renderer.domElement;
+      if (!overCanvas) {
+        this.lastGlideX = null;
+        this.lastGlideY = null;
+        this.glideEdgeDir = 0;
+        return;
+      }
+      if (this.lastGlideX !== null && this.lastGlideY !== null) {
+        const rawDx = e.clientX - this.lastGlideX;
+        const rawDy = e.clientY - this.lastGlideY;
+        if (Math.abs(rawDx) <= 160 && Math.abs(rawDy) <= 160 && (rawDx !== 0 || rawDy !== 0)) {
+          this.look(clamp(rawDx, -95, 95), clamp(rawDy, -95, 95), true);
+          this.lastGlideMoveAt = performance.now();
+          if (this.cameraSettings.smoothing <= 0.01) {
+            this.updateCamera();
+          }
+        }
+      }
+      this.lastGlideX = e.clientX;
+      this.lastGlideY = e.clientY;
+      const r = this.renderer.domElement.getBoundingClientRect();
+      if (r.width > 0) {
+        const nx = (e.clientX - r.left) / r.width;
+        if (nx < 0.065) {
+          this.glideEdgeDir = 1 - nx / 0.065;
+        } else if (nx > 0.935) {
+          this.glideEdgeDir = -((nx - 0.935) / 0.065);
+        } else {
+          this.glideEdgeDir = 0;
+        }
+      }
       return;
     }
 
@@ -1465,20 +1962,26 @@ export class HortaEngine {
     this.renderer.setSize(w, h, false);
     const aspect = w / h;
     this.camera.aspect = aspect;
-    this.camera.fov = aspect < 1 ? clamp(50 + (1 - aspect) * 24, 50, 64) : 50;
+    this.baseFov = aspect < 1 ? clamp(52 + (1 - aspect) * 22, 52, 64) : 52;
+    this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
   }
 
   private handleKeyDown(e: KeyboardEvent) {
+    if (this.presentationCam) return;
     this.sound.unlock();
-    const tag = (document.activeElement?.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const tag = (activeEl?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+      return;
+    }
+    if (this.inputBlocked) return;
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
       e.preventDefault();
     }
     this.keys[e.key.toLowerCase()] = true;
     this.keys[e.code] = true;
-    if (this.goalShot) return;
+    if (this.goalShot || e.repeat) return;
     if ((e.key === 'e' || e.key === 'E' || e.code === 'KeyE') && this.mode === 'e' && this.phase === 'play') {
       this.triggerContextAction();
     }
@@ -1514,6 +2017,9 @@ export class HortaEngine {
       this.jump();
     }
     if (e.code === 'Escape' && this.mode === 'e' && this.phase === 'play') {
+      if (this.touchpadGlideActive) {
+        this.setTouchpadGlideActive(false);
+      }
       if (this.reactionCamUntil > 0 || this.photoMode) {
         this.cancelReaction();
       }
@@ -1521,6 +2027,7 @@ export class HortaEngine {
   }
 
   private handlePointerDown(e: PointerEvent) {
+    if (this.presentationCam) return;
     this.sound.unlock();
     if (this.phase === 'tour' || this.phase === 'gate' || this.goalShot) return;
     this.tourTween = null;
@@ -1533,8 +2040,11 @@ export class HortaEngine {
       document.activeElement.blur();
     }
 
-    // Active Pointer Lock controls: turn freely without holding button, click to act/spray/kick
-    if (document.pointerLockElement === this.renderer.domElement) {
+    // Active Pointer Lock or continuous touchpad glide: turn freely without holding button, click to act/spray/kick
+    if (
+      document.pointerLockElement === this.renderer.domElement ||
+      (this.touchpadGlideActive && e.pointerType === 'mouse')
+    ) {
       if (this.phase === 'play' && this.mode === 'e') {
         if (this.sprayActive && this.hasSpray) {
           const forceErase = e.button === 2;
@@ -1568,17 +2078,22 @@ export class HortaEngine {
       return;
     }
 
-    // Desktop first-person: auto-lock pointer on left-click so player can look without holding button
+    // Desktop / Chromebook first-person: lock pointer on left-click (even while holding Shift to sprint!)
     if (
       e.pointerType === 'mouse' &&
       e.button === 0 &&
-      !e.shiftKey &&
-      this.pointerLockAuto &&
+      this.cameraSettings.pointerLockAuto &&
       this.phase === 'play' &&
       this.mode === 'e' &&
-      !this.photoMode
+      !this.photoMode &&
+      !this.inputBlocked
     ) {
-      this.requestPointerLock();
+      if (this.pointerLockSupported && !this.pointerLockFailed) {
+        this.requestPointerLock();
+      } else if (this.cameraSettings.touchpadGlideFallback) {
+        this.setTouchpadGlideActive(true);
+        return;
+      }
     }
 
     try {
@@ -1624,7 +2139,7 @@ export class HortaEngine {
 
     if (this.paintingPointerId === e.pointerId && this.pointers.size === 1) {
       const now = performance.now();
-      if (now - this.lastSprayEmitAt >= 42) {
+      if (now - this.lastSprayEmitAt >= 20) {
         this.lastSprayEmitAt = now;
         this.trySprayAt(e.clientX, e.clientY, false);
       }
@@ -1632,7 +2147,8 @@ export class HortaEngine {
     }
 
     if (this.pointers.size === 1) {
-      if ((e.buttons & 2) !== 0 || e.shiftKey) {
+      // Shift = Sprint in 1st-person; only use Shift-drag pan in Orbit Map mode ('o')
+      if (this.mode === 'o' && ((e.buttons & 2) !== 0 || e.shiftKey)) {
         this.pan(dx, dy);
       } else {
         this.look(dx, dy, false);
@@ -1794,6 +2310,16 @@ export class HortaEngine {
         this.sound.playChime();
         this.completeMission('escola');
         this.callbacks.onOpenTire(Number(ud.tire));
+        return true;
+      }
+      if (ud.proerd) {
+        const pm = this.world.proerdMascot.pos;
+        if (!isNear(pm.x, pm.z, 5.4)) {
+          warnTooFar('Chegue mais perto do Leão Daren (PROERD) para conversar!');
+          return true;
+        }
+        this.sound.playChime();
+        this.callbacks.onOpenProerd?.();
         return true;
       }
       if (ud.lockedDoor !== undefined) {
@@ -2528,16 +3054,16 @@ export class HortaEngine {
   }
 
   private animateAvatar(av: AvatarRig, dt: number, tSec: number, speed: number, now: number) {
-    av.animSpeed += (speed - av.animSpeed) * Math.min(1, dt * 10);
-    const isMoving = av.animSpeed > 0.25;
+    av.animSpeed = THREE.MathUtils.damp(av.animSpeed, speed, 10, dt);
+    const isMoving = av.animSpeed > 0.22;
     if (isMoving) {
-      av.walkPhase += dt * (5.2 + Math.min(8, av.animSpeed) * 0.75);
+      av.walkPhase += dt * (5.1 + Math.min(8, av.animSpeed) * 0.72);
     }
 
     const yawDelta = wrapAngle(av.g.rotation.y - av.prevYaw);
     av.prevYaw = av.g.rotation.y;
     const instTurn = dt > 0.001 ? clamp(yawDelta / dt, -5, 5) : 0;
-    av.turnVel += (instTurn - av.turnVel) * Math.min(1, dt * 12);
+    av.turnVel = THREE.MathUtils.damp(av.turnVel, instTurn, 11, dt);
 
     const activePose = now < av.poseUntil ? av.pose : 'none';
     if (activePose === 'none' && av.pose !== 'none') {
@@ -2547,122 +3073,201 @@ export class HortaEngine {
     const s = Math.sin(av.walkPhase);
     const walkWeight = clamp(av.animSpeed / 3.5, 0, 1);
 
-    let legLRot = s * 0.65 * walkWeight;
-    let legRRot = -s * 0.65 * walkWeight;
-    let armLRotX = -s * 0.55 * walkWeight;
-    let armRRotX = s * 0.55 * walkWeight;
+    // Coordinate convention: right arm is at +X (side=+1), left arm at -X (side=-1).
+    // Around +Z, Rz(θ)*(0,-1,0) = (+sin θ, -cos θ, 0) -> POSITIVE Z moves +X arm OUTWARD away from torso!
+    let legLRot = s * 0.62 * walkWeight;
+    let legRRot = -s * 0.62 * walkWeight;
+    let armLRotX = -s * 0.52 * walkWeight;
+    let armRRotX = s * 0.52 * walkWeight;
     let armLRotY = 0;
     let armRRotY = 0;
-    let armLRotZ = 0.14;
-    let armRRotZ = -0.14;
-    let handLRotZ = 0;
-    let handRRotZ = 0;
+    let armLRotZ = -(0.14 + Math.sin(tSec * 2.2) * 0.018 * (1 - walkWeight));
+    let armRRotZ = 0.14 + Math.sin(tSec * 2.2) * 0.018 * (1 - walkWeight);
     let handLRotX = 0;
     let handRRotX = 0;
+    let handLRotY = 0;
+    let handRRotY = 0;
+    let handLRotZ = 0;
+    let handRRotZ = 0;
+    // Rest chibi C-grip fingers & knuckle-anchored thumbs
+    let fingersLRotZ = 0.26;
+    let fingersRRotZ = -0.26;
+    let thumbLRotX = -0.18;
+    let thumbRRotX = -0.18;
+    let thumbLRotZ = 0.44;
+    let thumbRRotZ = -0.44;
     let thumbLScale = 1;
     let thumbRScale = 1;
-    let bodyY = isMoving ? Math.abs(s) * 0.055 * walkWeight : Math.sin(tSec * 2.2) * 0.015;
-    let bodyRotZ = -av.turnVel * 0.065;
-    let bodyRotX = 0;
+
+    let bodyY = isMoving ? Math.abs(s) * 0.052 * walkWeight : Math.sin(tSec * 2.2) * 0.014;
+    let bodyRotZ = -av.turnVel * 0.055;
+    let bodyRotX = isMoving ? clamp(walkWeight * 0.045, 0, 0.06) : 0;
     let headRotY =
-      (isMoving ? Math.sin(av.walkPhase * 0.5) * 0.05 * walkWeight : 0) +
-      clamp(av.turnVel * 0.16, -0.38, 0.38);
+      (isMoving ? Math.sin(av.walkPhase * 0.5) * 0.045 * walkWeight : 0) +
+      clamp(av.turnVel * 0.14, -0.34, 0.34);
+    let headRotX = 0;
 
     if (activePose === 'thumbsup') {
-      armRRotX = -1.45;
-      armRRotY = -0.22;
-      armRRotZ = -0.22;
-      handRRotX = 0.28;
-      handRRotZ = 0.32;
-      thumbRScale = 1.65;
-      bodyY += Math.abs(Math.sin(tSec * 4.5)) * 0.03;
-      headRotY = -0.18 + Math.sin(tSec * 4.5) * 0.1;
+      // Right arm raised cleanly forward & slightly outward (zero torso clipping).
+      // With rx ≈ -1.48, handPivot local +Z points straight UP in world (+Y).
+      const bob = Math.sin(tSec * 4.2);
+      armRRotX = -1.46 + bob * 0.04;
+      armRRotY = -0.12;
+      armRRotZ = 0.22;
+      handRRotX = 0.06;
+      handRRotY = 0.08;
+      handRRotZ = 0.04;
+      // Curl fingers cleanly inward into a neat rounded fist
+      fingersRRotZ = -1.16;
+      // Rotate thumb around its base knuckle so it points straight UP (+Z local -> +Y world)
+      thumbRRotX = -1.52;
+      thumbRRotZ = 0.06;
+      thumbRScale = 1.08;
+      // Relaxed counter-pose on left arm
+      armLRotX = -0.12;
+      armLRotZ = -0.18;
+      bodyY += Math.abs(bob) * 0.022;
+      headRotY = 0.1 + bob * 0.06;
+      headRotX = -0.04 + bob * 0.03;
     } else if (activePose === 'wave') {
-      armRRotX = -2.45;
-      armRRotZ = -0.45 + Math.sin(tSec * 12) * 0.42;
-      handRRotZ = Math.sin(tSec * 12) * 0.32;
-      bodyY += Math.abs(Math.sin(tSec * 5)) * 0.025;
-      headRotY = Math.sin(tSec * 4.5) * 0.16;
+      // Friendly overhead wave outside head/hair silhouette (no clipping!)
+      const waveOsc = Math.sin(tSec * 10.5);
+      armRRotX = -2.38;
+      armRRotY = 0.12;
+      armRRotZ = 0.48 + waveOsc * 0.26;
+      handRRotZ = waveOsc * 0.2;
+      fingersRRotZ = 0.05; // Open friendly hand
+      thumbRRotX = -0.12;
+      thumbRRotZ = -0.52;
+      armLRotZ = -0.18;
+      bodyY += Math.abs(Math.sin(tSec * 4.5)) * 0.022;
+      headRotY = waveOsc * 0.1;
     } else if (activePose === 'clap') {
-      const clapPulse = Math.abs(Math.sin(tSec * 13));
-      armLRotX = -1.22;
-      armRRotX = -1.22;
-      armLRotY = 0.34 + clapPulse * 0.36;
-      armRRotY = -0.34 - clapPulse * 0.36;
-      armLRotZ = 0.08;
-      armRRotZ = -0.08;
-      handLRotZ = -0.4;
-      handRRotZ = 0.4;
-      bodyY += clapPulse * 0.04;
+      const clapPulse = 0.5 - 0.5 * Math.cos(tSec * 14);
+      armLRotX = -1.18;
+      armRRotX = -1.18;
+      armLRotY = 0.34 + clapPulse * 0.28;
+      armRRotY = -0.34 - clapPulse * 0.28;
+      armLRotZ = -0.06 + clapPulse * 0.06;
+      armRRotZ = 0.06 - clapPulse * 0.06;
+      handLRotZ = 0.16;
+      handRRotZ = -0.16;
+      fingersLRotZ = -0.04;
+      fingersRRotZ = 0.04;
+      bodyY += clapPulse * 0.035;
     } else if (activePose === 'kick') {
-      const kickSwing = Math.sin(tSec * 10);
-      legRRot = -0.95 + kickSwing * 0.25;
-      legLRot = 0.28;
-      armLRotX = -0.7;
-      armRRotX = 0.45;
-      bodyRotX = -0.14;
+      const kickSwing = Math.sin(tSec * 9.5);
+      legRRot = -0.92 + kickSwing * 0.22;
+      legLRot = 0.26;
+      armLRotX = -0.68;
+      armRRotX = 0.44;
+      armLRotZ = -0.24;
+      armRRotZ = 0.24;
+      bodyRotX = -0.12;
     } else if (activePose === 'jump') {
-      const hop = Math.abs(Math.sin(tSec * 7.5));
-      bodyY += hop * 0.42;
-      armLRotX = -2.45;
-      armRRotX = -2.45;
-      legLRot = -0.35 * hop;
-      legRRot = -0.35 * hop;
+      const hop = Math.abs(Math.sin(tSec * 7.2));
+      bodyY += hop * 0.38;
+      armLRotX = -2.28;
+      armRRotX = -2.28;
+      armLRotZ = -0.32;
+      armRRotZ = 0.32;
+      fingersLRotZ = -0.05;
+      fingersRRotZ = 0.05;
+      legLRot = -0.32 * hop;
+      legRRot = -0.32 * hop;
     } else if (activePose === 'cheer') {
-      bodyY += Math.abs(Math.sin(tSec * 8)) * 0.18;
-      armLRotX = -2.2 + Math.sin(tSec * 10) * 0.28;
-      armRRotX = -2.2 - Math.sin(tSec * 10) * 0.28;
-      armLRotZ = 0.35;
-      armRRotZ = -0.35;
-      thumbLScale = 1.3;
-      thumbRScale = 1.3;
+      bodyY += Math.abs(Math.sin(tSec * 7.5)) * 0.16;
+      armLRotX = -2.18 + Math.sin(tSec * 9.5) * 0.24;
+      armRRotX = -2.18 - Math.sin(tSec * 9.5) * 0.24;
+      armLRotZ = -0.38;
+      armRRotZ = 0.38;
+      fingersLRotZ = 1.05;
+      fingersRRotZ = -1.05;
+      thumbLRotX = -1.25;
+      thumbRRotX = -1.25;
+      thumbLScale = 1.05;
+      thumbRScale = 1.05;
     } else if (activePose === 'sit') {
       bodyY = -0.26;
       legLRot = -Math.PI / 2;
       legRRot = -Math.PI / 2;
-      armLRotX = -0.55;
-      armRRotX = -0.55;
-      armLRotZ = 0.1;
-      armRRotZ = -0.1;
+      armLRotX = -0.52;
+      armRRotX = -0.52;
+      armLRotZ = -0.1;
+      armRRotZ = 0.1;
       bodyRotX = 0.04;
     } else if (activePose === 'save') {
-      // Heroic outstretched goalkeeper dive/parry pose
-      const pulse = Math.sin(tSec * 10) * 0.08;
-      bodyY += 0.24 + Math.abs(Math.sin(tSec * 6)) * 0.08;
-      bodyRotX = -0.22;
-      bodyRotZ = 0.28 + pulse;
-      armLRotX = -1.65;
-      armRRotX = -1.65;
-      armLRotZ = 1.05;
-      armRRotZ = -1.05;
-      legLRot = 0.42;
-      legRRot = -0.55;
+      const pulse = Math.sin(tSec * 9.5) * 0.07;
+      bodyY += 0.24 + Math.abs(Math.sin(tSec * 6)) * 0.07;
+      bodyRotX = -0.2;
+      bodyRotZ = 0.26 + pulse;
+      armLRotX = -1.62;
+      armRRotX = -1.62;
+      armLRotZ = -0.95;
+      armRRotZ = 0.95;
+      fingersLRotZ = -0.06;
+      fingersRRotZ = 0.06;
+      legLRot = 0.38;
+      legRRot = -0.5;
     }
 
-    const sm = Math.min(1, dt * 14);
-    av.legLPivot.rotation.x += (legLRot - av.legLPivot.rotation.x) * sm;
-    av.legRPivot.rotation.x += (legRRot - av.legRPivot.rotation.x) * sm;
-    av.armLPivot.rotation.x += (armLRotX - av.armLPivot.rotation.x) * sm;
-    av.armRPivot.rotation.x += (armRRotX - av.armRPivot.rotation.x) * sm;
-    av.armLPivot.rotation.y += (armLRotY - av.armLPivot.rotation.y) * sm;
-    av.armRPivot.rotation.y += (armRRotY - av.armRPivot.rotation.y) * sm;
-    av.armLPivot.rotation.z += (armLRotZ - av.armLPivot.rotation.z) * sm;
-    av.armRPivot.rotation.z += (armRRotZ - av.armRPivot.rotation.z) * sm;
-    av.handLPivot.rotation.x += (handLRotX - av.handLPivot.rotation.x) * sm;
-    av.handRPivot.rotation.x += (handRRotX - av.handRPivot.rotation.x) * sm;
-    av.handLPivot.rotation.z += (handLRotZ - av.handLPivot.rotation.z) * sm;
-    av.handRPivot.rotation.z += (handRRotZ - av.handRPivot.rotation.z) * sm;
-    av.thumbL.scale.setScalar(thumbLScale);
-    av.thumbR.scale.setScalar(thumbRScale);
-    av.bodyGroup.position.y += (bodyY - av.bodyGroup.position.y) * sm;
-    av.bodyGroup.rotation.z += (bodyRotZ - av.bodyGroup.rotation.z) * Math.min(1, dt * 10);
-    av.bodyGroup.rotation.x += (bodyRotX - av.bodyGroup.rotation.x) * Math.min(1, dt * 10);
-    av.headGroup.rotation.y += (headRotY - av.headGroup.rotation.y) * Math.min(1, dt * 10);
+    const kLimb = 13.5;
+    const kHand = 16;
+    const kBody = 10.5;
+    av.legLPivot.rotation.x = THREE.MathUtils.damp(av.legLPivot.rotation.x, legLRot, kLimb, dt);
+    av.legRPivot.rotation.x = THREE.MathUtils.damp(av.legRPivot.rotation.x, legRRot, kLimb, dt);
+    av.armLPivot.rotation.x = THREE.MathUtils.damp(av.armLPivot.rotation.x, armLRotX, kLimb, dt);
+    av.armRPivot.rotation.x = THREE.MathUtils.damp(av.armRPivot.rotation.x, armRRotX, kLimb, dt);
+    av.armLPivot.rotation.y = THREE.MathUtils.damp(av.armLPivot.rotation.y, armLRotY, kLimb, dt);
+    av.armRPivot.rotation.y = THREE.MathUtils.damp(av.armRPivot.rotation.y, armRRotY, kLimb, dt);
+    av.armLPivot.rotation.z = THREE.MathUtils.damp(av.armLPivot.rotation.z, armLRotZ, kLimb, dt);
+    av.armRPivot.rotation.z = THREE.MathUtils.damp(av.armRPivot.rotation.z, armRRotZ, kLimb, dt);
+
+    av.handLPivot.rotation.x = THREE.MathUtils.damp(av.handLPivot.rotation.x, handLRotX, kHand, dt);
+    av.handRPivot.rotation.x = THREE.MathUtils.damp(av.handRPivot.rotation.x, handRRotX, kHand, dt);
+    av.handLPivot.rotation.y = THREE.MathUtils.damp(av.handLPivot.rotation.y, handLRotY, kHand, dt);
+    av.handRPivot.rotation.y = THREE.MathUtils.damp(av.handRPivot.rotation.y, handRRotY, kHand, dt);
+    av.handLPivot.rotation.z = THREE.MathUtils.damp(av.handLPivot.rotation.z, handLRotZ, kHand, dt);
+    av.handRPivot.rotation.z = THREE.MathUtils.damp(av.handRPivot.rotation.z, handRRotZ, kHand, dt);
+
+    av.fingersLPivot.rotation.z = THREE.MathUtils.damp(
+      av.fingersLPivot.rotation.z,
+      fingersLRotZ,
+      kHand,
+      dt
+    );
+    av.fingersRPivot.rotation.z = THREE.MathUtils.damp(
+      av.fingersRPivot.rotation.z,
+      fingersRRotZ,
+      kHand,
+      dt
+    );
+    av.thumbLPivot.rotation.x = THREE.MathUtils.damp(av.thumbLPivot.rotation.x, thumbLRotX, kHand, dt);
+    av.thumbRPivot.rotation.x = THREE.MathUtils.damp(av.thumbRPivot.rotation.x, thumbRRotX, kHand, dt);
+    av.thumbLPivot.rotation.z = THREE.MathUtils.damp(av.thumbLPivot.rotation.z, thumbLRotZ, kHand, dt);
+    av.thumbRPivot.rotation.z = THREE.MathUtils.damp(av.thumbRPivot.rotation.z, thumbRRotZ, kHand, dt);
+
+    const nextScaleL = THREE.MathUtils.damp(av.thumbL.scale.x, thumbLScale, kHand, dt);
+    const nextScaleR = THREE.MathUtils.damp(av.thumbR.scale.x, thumbRScale, kHand, dt);
+    av.thumbL.scale.setScalar(nextScaleL);
+    av.thumbR.scale.setScalar(nextScaleR);
+
+    av.bodyGroup.position.y = THREE.MathUtils.damp(av.bodyGroup.position.y, bodyY, kLimb, dt);
+    av.bodyGroup.rotation.z = THREE.MathUtils.damp(av.bodyGroup.rotation.z, bodyRotZ, kBody, dt);
+    av.bodyGroup.rotation.x = THREE.MathUtils.damp(av.bodyGroup.rotation.x, bodyRotX, kBody, dt);
+    av.headGroup.rotation.y = THREE.MathUtils.damp(av.headGroup.rotation.y, headRotY, kBody, dt);
+    av.headGroup.rotation.x = THREE.MathUtils.damp(av.headGroup.rotation.x, headRotX, kBody, dt);
   }
 
   private tick() {
     if (this.disposed) return;
     const t = performance.now();
+    // Smart power & CPU optimization when browser tab is hidden
+    if (document.hidden) {
+      this.lastTime = t;
+      this.scheduleNextFrame();
+      return;
+    }
     const dtRaw = (t - this.lastTime) / 1000;
     const dt = Math.min(0.05, dtRaw);
     const tSec = t * 0.001;
@@ -2706,6 +3311,31 @@ export class HortaEngine {
       this.world.bellPivot.rotation.z = 0;
     }
 
+    // PROERD Lion Mascot (Leão Daren) lively idle & pledge celebration animation
+    {
+      const pm = this.world.proerdMascot;
+      const tSec = now * 0.001;
+      const celebrating = Date.now() < this.proerdCelebrateUntil;
+      if (celebrating) {
+        const hop = Math.abs(Math.sin(tSec * 9.5)) * 0.22;
+        pm.bodyGroup.position.y = 0.14 + hop;
+        pm.headGroup.rotation.z = Math.sin(tSec * 10) * 0.14;
+        pm.headGroup.rotation.y = Math.sin(tSec * 6.5) * 0.2;
+        pm.armRPivot.rotation.z = -2.55 + Math.sin(tSec * 14) * 0.34;
+        pm.armLPivot.rotation.z = 2.45 - Math.sin(tSec * 14) * 0.34;
+        pm.armLPivot.rotation.x = -0.2;
+        pm.tailPivot.rotation.y = Math.sin(tSec * 13) * 0.48;
+      } else {
+        pm.bodyGroup.position.y = 0.14 + Math.sin(tSec * 2.2) * 0.015;
+        pm.headGroup.rotation.z = Math.sin(tSec * 1.4) * 0.055;
+        pm.headGroup.rotation.y = Math.sin(tSec * 0.95) * 0.16;
+        pm.armRPivot.rotation.z = -2.28 + Math.sin(tSec * 4.4) * 0.24;
+        pm.armLPivot.rotation.z = 0.45 + Math.sin(tSec * 2.2) * 0.06;
+        pm.armLPivot.rotation.x = -0.55;
+        pm.tailPivot.rotation.y = Math.sin(tSec * 3.6) * 0.26;
+      }
+    }
+
     // Grounded Jump physics
     let jumpingNow = false;
     if (this.mode === 'e' && !(this.isAdmin && this.adminFly)) {
@@ -2738,7 +3368,30 @@ export class HortaEngine {
         : 0;
 
     // Phase-specific camera & cutscene automation
-    if (this.phase === 'start') {
+    if (this.presentationCam) {
+      const pc = this.presentationCam;
+      if (this.localAvatar) this.localAvatar.g.visible = false;
+      if (!pc.initialized) {
+        this.camera.position.copy(pc.pos);
+        pc.curLook.copy(pc.look);
+        this.camera.fov = pc.fov;
+        this.camera.updateProjectionMatrix();
+        pc.initialized = true;
+      } else {
+        const lambda = 7.5;
+        this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, pc.pos.x, lambda, dt);
+        this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, pc.pos.y, lambda, dt);
+        this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, pc.pos.z, lambda, dt);
+        pc.curLook.x = THREE.MathUtils.damp(pc.curLook.x, pc.look.x, lambda, dt);
+        pc.curLook.y = THREE.MathUtils.damp(pc.curLook.y, pc.look.y, lambda, dt);
+        pc.curLook.z = THREE.MathUtils.damp(pc.curLook.z, pc.look.z, lambda, dt);
+        if (Math.abs(this.camera.fov - pc.fov) > 0.04) {
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, pc.fov, 6.0, dt);
+          this.camera.updateProjectionMatrix();
+        }
+      }
+      this.camera.lookAt(pc.curLook);
+    } else if (this.phase === 'start') {
       if (this.mode !== 'o') {
         this.mode = 'o';
       }
@@ -2783,12 +3436,23 @@ export class HortaEngine {
         const easeZoom = zoomU * zoomU * (3 - 2 * zoomU);
         const startPosX = avX + 2.8;
         const startPosY = 2.1;
-        const camX = startPosX + (avX - startPosX) * easeZoom;
-        const camY = startPosY + (1.7 - startPosY) * easeZoom;
-        this.camera.position.set(camX, camY, avZ);
-        this.camera.lookAt(avX - 4.0, 1.62, avZ);
-        if (this.localAvatar && zoomU > 0.78) {
-          this.localAvatar.g.visible = false;
+        if (this.thirdPerson) {
+          const endX = avX + 3.9;
+          const endY = 2.38;
+          this.camera.position.set(
+            startPosX + (endX - startPosX) * easeZoom,
+            startPosY + (endY - startPosY) * easeZoom,
+            avZ
+          );
+          this.camera.lookAt(avX - 4.0, 1.48, avZ);
+        } else {
+          const camX = startPosX + (avX - startPosX) * easeZoom;
+          const camY = startPosY + (1.7 - startPosY) * easeZoom;
+          this.camera.position.set(camX, camY, avZ);
+          this.camera.lookAt(avX - 4.0, 1.62, avZ);
+          if (this.localAvatar && zoomU > 0.78) {
+            this.localAvatar.g.visible = false;
+          }
         }
       }
 
@@ -2965,7 +3629,7 @@ export class HortaEngine {
             this.eye.y - 0.16,
             this.eye.z + Math.cos(this.yaw) * 4
           );
-          if (av && retU > 0.78) {
+          if (av && retU > 0.78 && !this.thirdPerson) {
             av.g.visible = false;
           }
         }
@@ -2974,7 +3638,7 @@ export class HortaEngine {
           if (av) {
             av.pose = 'none';
             av.poseUntil = 0;
-            av.g.visible = this.photoMode;
+            av.g.visible = this.photoMode || this.thirdPerson;
           }
           this.goalShot = null;
           this.updateCamera();
@@ -2982,15 +3646,81 @@ export class HortaEngine {
         }
       }
     } else if (this.phase === 'play' && this.mode === 'e') {
-      const fw = -this.jy + kf;
-      const st = this.jx + ks;
+      // Subtle active-edge continuous turn ONLY in fallback glide mode while finger is actively sliding near edge
+      if (
+        this.touchpadGlideActive &&
+        !this.photoMode &&
+        !this.inputBlocked &&
+        this.glideEdgeDir !== 0 &&
+        performance.now() - this.lastGlideMoveAt < 450
+      ) {
+        const edgeRate = 1.65 * this.cameraSettings.sensitivityX * this.cameraSettings.rotationSpeed;
+        this.pendingYawDelta += this.glideEdgeDir * edgeRate * dt;
+      }
+
+      // Smooth frame-rate-independent first-person look damping (single camera update per frame)
+      let lookChanged = false;
+      if (Math.abs(this.pendingYawDelta) > 1e-5 || Math.abs(this.pendingPitDelta) > 1e-5) {
+        const minPit = this.isExploreThirdPersonActive() ? -0.78 : -1.45;
+        const maxPit = this.isExploreThirdPersonActive() ? 0.48 : 1.45;
+        if (this.cameraSettings.smoothing <= 0.01) {
+          this.yaw += this.pendingYawDelta;
+          this.pit = clamp(this.pit + this.pendingPitDelta, minPit, maxPit);
+          this.pendingYawDelta = 0;
+          this.pendingPitDelta = 0;
+        } else {
+          const lambda = THREE.MathUtils.lerp(42, 7.5, this.cameraSettings.smoothing);
+          const factor = 1 - Math.exp(-lambda * dt);
+          const stepYaw =
+            Math.abs(this.pendingYawDelta) < 2e-4
+              ? this.pendingYawDelta
+              : this.pendingYawDelta * factor;
+          const stepPit =
+            Math.abs(this.pendingPitDelta) < 2e-4
+              ? this.pendingPitDelta
+              : this.pendingPitDelta * factor;
+          this.yaw += stepYaw;
+          this.pendingYawDelta -= stepYaw;
+          const nextPit = clamp(this.pit + stepPit, minPit, maxPit);
+          if (nextPit === minPit && this.pendingPitDelta < 0) {
+            this.pendingPitDelta = 0;
+          } else if (nextPit === maxPit && this.pendingPitDelta > 0) {
+            this.pendingPitDelta = 0;
+          } else {
+            this.pendingPitDelta -= stepPit;
+          }
+          this.pit = nextPit;
+        }
+        lookChanged = true;
+      }
+
+      let fw = this.inputBlocked ? 0 : -this.jy + kf;
+      let st = this.inputBlocked ? 0 : this.jx + ks;
+      const moveLen = Math.hypot(fw, st);
+      if (moveLen > 1) {
+        fw /= moveLen;
+        st /= moveLen;
+      }
+      const isMovingInput = moveLen > 0.08;
       const isFrozen = this.frozenByAdmin && !this.isAdmin;
       const divingNow = this.gkDiveTimer > 0 && !isFrozen;
+
+      // Sprint calculation (Shift works simultaneously with WASD, Space, and touchpad)
+      const shiftDown =
+        !this.inputBlocked &&
+        Boolean(this.keys.ShiftLeft || this.keys.ShiftRight || this.keys.shift);
+      const wantsSprint =
+        (shiftDown || this.sprintHeld || this.sprintToggled) && !this.isSitting && !isFrozen;
+      this.sprintingActive = wantsSprint && isMovingInput;
+      this.stamina = 100;
+      this.staminaExhausted = false;
+
       if (isFrozen && (fw || st)) {
         if (now - this.lastFrozenToast > 3000) {
           this.lastFrozenToast = now;
           this.callbacks.onToast('O apresentador pausou os visitantes para explicação.');
         }
+        if (lookChanged) this.updateCamera();
       } else if (fw || st || kv || jumpingNow || divingNow) {
         if (!this.photoMode && this.reactionCamUntil > 0 && (fw || st)) {
           this.reactionCamUntil = 0;
@@ -3003,7 +3733,8 @@ export class HortaEngine {
         if (this.isSitting && (fw || st || divingNow)) {
           this.standUp();
         }
-        const sp = 7.5 * (this.isAdmin ? this.adminSpeed : 1);
+        const baseSpeed = this.sprintingActive ? 11.2 : 7.5;
+        const sp = baseSpeed * (this.isAdmin ? this.adminSpeed : 1);
         const moveBaseYaw = this.photoMode ? this.photoYaw : this.yaw;
         let dx = (Math.sin(moveBaseYaw) * fw - Math.cos(moveBaseYaw) * st) * sp * dt;
         let dz = (Math.cos(moveBaseYaw) * fw + Math.sin(moveBaseYaw) * st) * sp * dt;
@@ -3020,22 +3751,58 @@ export class HortaEngine {
         if (this.photoMode && (Math.abs(dx) > 1e-4 || Math.abs(dz) > 1e-4)) {
           const targetYaw = Math.atan2(dx, dz);
           this.yaw += wrapAngle(targetYaw - this.yaw) * Math.min(1, dt * 11);
+          this.avatarFacingYaw = this.yaw;
+        } else if (this.isExploreThirdPersonActive()) {
+          const lockFacing =
+            this.cameraLocked || this.pointerLocked || this.nearbyBallDist !== null;
+          if (lockFacing) {
+            this.avatarFacingYaw += wrapAngle(this.yaw - this.avatarFacingYaw) * Math.min(1, dt * 16);
+          } else if (Math.abs(dx) > 1e-4 || Math.abs(dz) > 1e-4) {
+            const moveYaw = Math.atan2(dx, dz);
+            this.avatarFacingYaw += wrapAngle(moveYaw - this.avatarFacingYaw) * Math.min(1, dt * 12);
+          }
+        } else {
+          this.avatarFacingYaw = this.yaw;
         }
         if (this.isAdmin && this.adminFly && kv) {
           this.eye.y = clamp(this.eye.y + kv * 9 * dt, 1.5, 42);
         }
         this.updateCamera();
-      } else if (this.isThirdPersonCamActive()) {
+      } else if (lookChanged) {
+        this.avatarFacingYaw = this.yaw;
+        this.updateCamera();
+      } else if (this.isThirdPersonCamActive() || this.isExploreThirdPersonActive()) {
+        if (
+          this.isExploreThirdPersonActive() &&
+          (this.cameraLocked || this.pointerLocked || this.nearbyBallDist !== null)
+        ) {
+          this.avatarFacingYaw += wrapAngle(this.yaw - this.avatarFacingYaw) * Math.min(1, dt * 16);
+        }
         this.updateCamera();
       } else if (this.reactionCamUntil > 0 && now >= this.reactionCamUntil) {
         this.reactionCamUntil = 0;
         this.updateCamera();
         this.emitHud();
       }
+
+      // Smooth dynamic FOV widening when sprinting
+      const targetFov = this.sprintingActive ? this.baseFov + 5.2 : this.baseFov;
+      if (Math.abs(this.camera.fov - targetFov) > 0.03) {
+        this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 9);
+        this.camera.updateProjectionMatrix();
+      }
     } else if (this.phase === 'play' && this.mode === 'o' && (kf || ks)) {
+      this.sprintingActive = false;
       this.tg.x += (-Math.sin(this.th) * kf + Math.cos(this.th) * ks) * this.d * 0.6 * dt;
       this.tg.z += (-Math.cos(this.th) * kf - Math.sin(this.th) * ks) * this.d * 0.6 * dt;
       this.updateCamera();
+    } else if (
+      !this.presentationCam &&
+      this.camera.fov !== this.baseFov &&
+      Math.abs(this.camera.fov - this.baseFov) > 0.05
+    ) {
+      this.camera.fov += (this.baseFov - this.camera.fov) * Math.min(1, dt * 8);
+      this.camera.updateProjectionMatrix();
     }
 
     // Track local speed for local avatar animation
@@ -3044,6 +3811,36 @@ export class HortaEngine {
     this.prevEyeZ = this.eye.z;
     const instantSpeed = dt > 0 ? moved / dt : 0;
     this.localSpeed += (instantSpeed - this.localSpeed) * Math.min(1, dt * 12);
+
+    // Subtle grounded footstep sound effects when walking/running in explore mode
+    if (
+      !this.presentationCam &&
+      this.phase === 'play' &&
+      this.mode === 'e' &&
+      !this.isSitting &&
+      !(this.isAdmin && this.adminFly) &&
+      this.jumpHeight <= 0.02 &&
+      this.localSpeed > 1.35
+    ) {
+      this.sound.playFootstep(this.sprintingActive);
+    }
+
+    // Lightweight direct-DOM live compass & stamina callback (zero React re-renders)
+    if (this.phase === 'play' && this.callbacks.onLiveMetrics) {
+      const activeYaw = this.mode === 'o' ? -this.th : this.photoMode ? this.photoYaw : this.yaw;
+      const yawDeg = ((((-activeYaw * 180) / Math.PI) % 360) + 360) % 360;
+      const stamRound = Math.round(this.stamina * 2) / 2;
+      if (
+        Math.abs(yawDeg - this.lastMetricYaw) > 0.15 ||
+        stamRound !== this.lastMetricStam ||
+        this.sprintingActive !== this.lastMetricSprint
+      ) {
+        this.lastMetricYaw = yawDeg;
+        this.lastMetricStam = stamRound;
+        this.lastMetricSprint = this.sprintingActive;
+        this.callbacks.onLiveMetrics(yawDeg, this.stamina, this.sprintingActive);
+      }
+    }
 
     // Camera Tween (Tour or Showcase Space)
     if (this.tourTween) {
@@ -3279,17 +4076,21 @@ export class HortaEngine {
       !this.photoMode
     ) {
       const pNow = performance.now();
-      if (pNow - this.lastSprayEmitAt >= 42) {
+      if (pNow - this.lastSprayEmitAt >= 20) {
         this.lastSprayEmitAt = pNow;
         this.trySprayAtNdc(0, 0, false, this.isLockedPainting && this.lockedSprayForceErase);
       }
     }
 
-    // 3D Spray Wall Aim Preview Reticle (throttled ~30fps, zero GC)
-    this.sprayPreviewAccum += dt;
-    if (this.sprayPreviewAccum >= 0.032) {
-      this.sprayPreviewAccum = 0;
-      this.updateSprayPreview();
+    // 3D Spray Wall Aim Preview Reticle (only raycast while actively holding spray in gameplay)
+    if (!this.presentationCam && this.hasSpray && this.sprayActive && this.phase === 'play' && this.mode === 'e') {
+      this.sprayPreviewAccum += dt;
+      if (this.sprayPreviewAccum >= 0.036) {
+        this.sprayPreviewAccum = 0;
+        this.updateSprayPreview();
+      }
+    } else if (this.sprayPreviewGroup.visible) {
+      this.sprayPreviewGroup.visible = false;
     }
 
     for (let i = this.drops.length - 1; i >= 0; i--) {
@@ -3336,45 +4137,50 @@ export class HortaEngine {
       }
     }
 
-    // Remote avatars smooth damping, shortest-angle turning, limb/hand pose & speech bubble expiration
+    // Remote avatars smooth damping, distance-gated limb animation & wall-occluded name tags
     const dampPos = 1 - Math.exp(-10 * dt);
     const dampRot = 1 - Math.exp(-10 * dt);
-    this.remoteAvatars.forEach((av) => {
-      const dist = Math.hypot(av.tx - av.g.position.x, av.tz - av.g.position.z);
-      const speedEst = dist * 8;
-      av.g.position.x += (av.tx - av.g.position.x) * dampPos;
-      av.g.position.z += (av.tz - av.g.position.z) * dampPos;
-      av.g.position.y += (av.ty - av.g.position.y) * dampPos;
-      av.g.rotation.y += wrapAngle(av.tyaw - av.g.rotation.y) * dampRot;
+    if (!this.presentationCam) {
+      this.remoteAvatars.forEach((av) => {
+        const dist = Math.hypot(av.tx - av.g.position.x, av.tz - av.g.position.z);
+        const speedEst = dist * 8;
+        av.g.position.x += (av.tx - av.g.position.x) * dampPos;
+        av.g.position.z += (av.tz - av.g.position.z) * dampPos;
+        av.g.position.y += (av.ty - av.g.position.y) * dampPos;
+        av.g.rotation.y += wrapAngle(av.tyaw - av.g.rotation.y) * dampRot;
 
-      this.animateAvatar(av, dt, tSec, speedEst, now);
-
-      const camDist = Math.hypot(
-        av.g.position.x - this.camera.position.x,
-        av.g.position.z - this.camera.position.z
-      );
-      av.nameSprite.visible =
-        av.g.visible &&
-        camDist < 22 &&
-        !this.isLineBlockedByWall(
-          this.camera.position.x,
-          this.camera.position.z,
-          av.g.position.x,
-          av.g.position.z
+        const camDist = Math.hypot(
+          av.g.position.x - this.camera.position.x,
+          av.g.position.z - this.camera.position.z
         );
-
-      if (av.emoteSprite) {
-        if (now > av.emoteUntil) {
-          av.g.remove(av.emoteSprite);
-          const mat = av.emoteSprite.material as THREE.SpriteMaterial;
-          mat.map?.dispose();
-          mat.dispose();
-          av.emoteSprite = null;
-        } else {
-          av.emoteSprite.position.y = 2.48 + Math.sin(t * 0.006) * 0.06;
+        // Distance-gate detailed limb damping for distant avatars (>32m) to save CPU on Chromebooks
+        if (camDist < 32 || av.pose !== 'none') {
+          this.animateAvatar(av, dt, tSec, speedEst, now);
         }
-      }
-    });
+
+        av.nameSprite.visible =
+          av.g.visible &&
+          camDist < 20 &&
+          !this.isLineBlockedByWall(
+            this.camera.position.x,
+            this.camera.position.z,
+            av.g.position.x,
+            av.g.position.z
+          );
+
+        if (av.emoteSprite) {
+          if (now > av.emoteUntil) {
+            av.g.remove(av.emoteSprite);
+            const mat = av.emoteSprite.material as THREE.SpriteMaterial;
+            mat.map?.dispose();
+            mat.dispose();
+            av.emoteSprite = null;
+          } else {
+            av.emoteSprite.position.y = 2.48 + Math.sin(t * 0.006) * 0.06;
+          }
+        }
+      });
+    }
 
     // Local avatar animation in 3rd-person Photo Mode
     if (this.localAvatar && this.localAvatar.g.visible && this.phase === 'play' && !this.goalShot) {
@@ -3396,14 +4202,17 @@ export class HortaEngine {
       }
     }
 
-    // Proximity actions (zero-GC plain loops)
+    // Proximity actions with hysteresis (prevents flickering when standing on a boundary)
+    const showExplorePrompts = ex && !this.presentationCam && !this.photoMode;
     let best: ProximityAction | null = null;
     let bestDist = Infinity;
-    if (ex) {
+    if (showExplorePrompts) {
+      const prev = this.currentContextAction;
       for (let i = 0; i < this.actions.length; i++) {
         const a = this.actions[i];
         const dd = Math.hypot(a.x - this.eye.x, a.z - this.eye.z) / a.r;
-        if (dd < 1 && dd < bestDist) {
+        const limit = a === prev ? 1.18 : 1.0;
+        if (dd < limit && dd < bestDist) {
           bestDist = dd;
           best = a;
         }
@@ -3411,9 +4220,17 @@ export class HortaEngine {
       for (let i = 0; i < this.ballActions.length; i++) {
         const a = this.ballActions[i];
         const dd = Math.hypot(a.x - this.eye.x, a.z - this.eye.z) / a.r;
-        if (dd < 1 && dd < bestDist) {
+        const limit = a === prev ? 1.16 : 1.0;
+        if (dd < limit && dd < bestDist) {
           bestDist = dd;
           best = a;
+        }
+      }
+      // Keep previous action unless the new candidate is clearly closer (prevents rapid flipping)
+      if (prev && best && best !== prev) {
+        const prevDd = Math.hypot(prev.x - this.eye.x, prev.z - this.eye.z) / prev.r;
+        if (prevDd < 1.06 && bestDist > prevDd * 0.84) {
+          best = prev;
         }
       }
     }
@@ -3423,30 +4240,34 @@ export class HortaEngine {
       const a = this.actions[i];
       if (a.sp) {
         const dist = Math.hypot(a.x - this.eye.x, a.z - this.eye.z);
-        a.sp.visible = ex && dist < 7.0;
+        a.sp.visible = showExplorePrompts && dist < 7.0;
         if (a.sp.visible) {
           a.sp.position.y = 2.72 + Math.sin(t * 0.004) * 0.09;
         }
       }
     }
 
-    // Interactive ground rings pulse near the player
+    // Sleek floating 3D interaction markers (distance-gated & softly bobbing, zero floor rings)
     const pads = this.world.interactPads;
-    const pulse = 0.5 + 0.5 * Math.sin(tSec * 3.8);
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
-      p.mesh.visible = ex;
-      if (ex) {
-        const dist = Math.hypot(p.x - this.eye.x, p.z - this.eye.z);
-        if (dist < 4.5) {
-          p.mat.opacity = 0.65 + pulse * 0.3;
-          const s = 1 + pulse * 0.06;
-          p.mesh.scale.set(s, s, 1);
-        } else {
-          p.mat.opacity = 0.35;
-          p.mesh.scale.set(1, 1, 1);
-        }
+      if (!showExplorePrompts) {
+        p.mesh.visible = false;
+        continue;
       }
+      const dist = Math.hypot(p.x - this.eye.x, p.z - this.eye.z);
+      if (dist >= p.maxDist) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.visible = true;
+      const fade = clamp((p.maxDist - dist) / (p.maxDist * 0.55), 0, 1);
+      const bob = Math.sin(tSec * 2.8 + p.phase);
+      const isClose = dist < 4.2;
+      p.mesh.position.y = p.baseY + bob * (isClose ? 0.09 : 0.05);
+      p.mat.opacity = p.baseOpacity * fade * (isClose ? 1 : 0.72);
+      const sc = p.baseScale * (isClose ? 1.06 + bob * 0.05 : 0.88 + fade * 0.12);
+      p.mesh.scale.set(sc, sc, 1);
     }
 
     // Exploration stamps (POIs) & Nearby Space mini-presentation
@@ -3551,6 +4372,10 @@ export class HortaEngine {
       sprayCount: this.sprayStrokesData.length,
       canUndoSpray: this.localSprayUndoIds.length > 0,
       photoMode: this.photoMode,
+      thirdPerson: this.thirdPerson,
+      cameraLocked: this.cameraLocked,
+      sprinting: this.sprintingActive || this.sprintToggled || this.sprintHeld,
+      stamina: Math.round(this.stamina),
       isReacting: this.photoMode
         ? Boolean(
             this.localAvatar &&
@@ -3565,8 +4390,12 @@ export class HortaEngine {
       sureGoalReady: this.sureGoalReady,
       ownGoalAimed: this.ownGoalAimed,
       pointerLocked: this.pointerLocked,
-      pointerLockAuto: this.pointerLockAuto,
-      mouseSensitivity: this.mouseSensitivity,
+      pointerLockAuto: this.cameraSettings.pointerLockAuto,
+      pointerLockSupported: this.pointerLockSupported,
+      pointerLockFailed: this.pointerLockFailed,
+      touchpadGlideActive: this.touchpadGlideActive,
+      mouseSensitivity: this.cameraSettings.sensitivityX,
+      cameraSettings: { ...this.cameraSettings },
       isSitting: this.isSitting,
       seedsCollected: this.collectedSeedIds.size,
       totalSeeds: GOLDEN_SEEDS.length,
@@ -3587,202 +4416,12 @@ export class HortaEngine {
       ballGravity: this.ballGravity,
       qualityMode: this.qualityMode,
       effectiveQuality: this.effectiveQuality,
+      shadowsEnabled: this.shadowsEnabled,
     });
   }
 
-  private buildAvatarVisual(p: MultiplayerPlayer): {
-    g: THREE.Group;
-    bodyGroup: THREE.Group;
-    headGroup: THREE.Group;
-    armLPivot: THREE.Group;
-    armRPivot: THREE.Group;
-    handLPivot: THREE.Group;
-    handRPivot: THREE.Group;
-    thumbL: THREE.Mesh;
-    thumbR: THREE.Mesh;
-    legLPivot: THREE.Group;
-    legRPivot: THREE.Group;
-    bodyMat: THREE.MeshStandardMaterial;
-    hatMat: THREE.MeshStandardMaterial;
-    nameSprite: THREE.Sprite;
-  } {
-    const g = new THREE.Group();
-    const bodyGroup = new THREE.Group();
-    g.add(bodyGroup);
-
-    const gender: AvatarGender = p.gender === 'feminino' ? 'feminino' : 'masculino';
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: p.color || '#e07a1f',
-      roughness: 0.72,
-      metalness: 0.05,
-    });
-    const pantsMat = new THREE.MeshStandardMaterial({
-      color: gender === 'feminino' ? 0x2d3748 : 0x334155,
-      roughness: 0.85,
-      metalness: 0.02,
-    });
-    const shoeMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.6,
-      metalness: 0.05,
-    });
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: 0xf1c9a5,
-      roughness: 0.55,
-      metalness: 0.02,
-    });
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: gender === 'feminino' ? 0x4a2c1d : 0x2c1e16,
-      roughness: 0.75,
-      metalness: 0.02,
-    });
-    const hatMat = new THREE.MeshStandardMaterial({
-      color: p.isAdmin ? 0xd4a017 : gender === 'feminino' ? 0xd9a441 : 0x2e7d32,
-      roughness: 0.65,
-      metalness: 0.05,
-    });
-
-    // Pivoted Legs + Shoes (hip at y = 0.50)
-    const legGeo = new THREE.CylinderGeometry(0.07, 0.065, 0.42, 10);
-    const shoeGeo = new THREE.BoxGeometry(0.12, 0.08, 0.2);
-
-    const legLPivot = new THREE.Group();
-    legLPivot.position.set(-0.09, 0.5, 0);
-    const legL = new THREE.Mesh(legGeo, pantsMat);
-    legL.position.set(0, -0.21, 0);
-    const shoeL = new THREE.Mesh(shoeGeo, shoeMat);
-    shoeL.position.set(0, -0.46, 0.03);
-    legLPivot.add(legL, shoeL);
-
-    const legRPivot = new THREE.Group();
-    legRPivot.position.set(0.09, 0.5, 0);
-    const legR = new THREE.Mesh(legGeo, pantsMat);
-    legR.position.set(0, -0.21, 0);
-    const shoeR = new THREE.Mesh(shoeGeo, shoeMat);
-    shoeR.position.set(0, -0.46, 0.03);
-    legRPivot.add(legR, shoeR);
-
-    // Torso
-    const torso = new THREE.Mesh(
-      gender === 'feminino'
-        ? new THREE.CylinderGeometry(0.18, 0.21, 0.56, 12)
-        : new THREE.CylinderGeometry(0.23, 0.22, 0.58, 12),
-      bodyMat
-    );
-    torso.position.y = 0.78;
-    torso.castShadow = true;
-
-    // Pivoted Arms + Articulated Hands & Thumbs (shoulder at y = 1.00)
-    const armGeo = new THREE.CylinderGeometry(0.054, 0.048, 0.36, 8);
-    const handGeo = new THREE.BoxGeometry(0.075, 0.09, 0.055);
-    const thumbGeo = new THREE.CylinderGeometry(0.018, 0.02, 0.07, 6);
-    const shoulderX = gender === 'feminino' ? 0.235 : 0.275;
-
-    const armLPivot = new THREE.Group();
-    armLPivot.position.set(-shoulderX, 1.0, 0);
-    armLPivot.rotation.z = 0.14;
-    const armL = new THREE.Mesh(armGeo, bodyMat);
-    armL.position.set(0, -0.17, 0);
-    const handLPivot = new THREE.Group();
-    handLPivot.position.set(0, -0.37, 0);
-    const handMeshL = new THREE.Mesh(handGeo, skinMat);
-    const thumbL = new THREE.Mesh(thumbGeo, skinMat);
-    thumbL.position.set(0.04, 0.025, 0.025);
-    thumbL.rotation.z = -0.55;
-    handLPivot.add(handMeshL, thumbL);
-    armLPivot.add(armL, handLPivot);
-
-    const armRPivot = new THREE.Group();
-    armRPivot.position.set(shoulderX, 1.0, 0);
-    armRPivot.rotation.z = -0.14;
-    const armR = new THREE.Mesh(armGeo, bodyMat);
-    armR.position.set(0, -0.17, 0);
-    const handRPivot = new THREE.Group();
-    handRPivot.position.set(0, -0.37, 0);
-    const handMeshR = new THREE.Mesh(handGeo, skinMat);
-    const thumbR = new THREE.Mesh(thumbGeo, skinMat);
-    thumbR.position.set(-0.04, 0.025, 0.025);
-    thumbR.rotation.z = 0.55;
-    handRPivot.add(handMeshR, thumbR);
-    armRPivot.add(armR, handRPivot);
-
-    // Head Group (neck at y = 1.28)
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 1.28, 0);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 12), skinMat);
-    head.castShadow = true;
-
-    const eyeGeo = new THREE.SphereGeometry(0.024, 6, 6);
-    const eyeMat = new THREE.MeshStandardMaterial({ color: 0x1a202c, roughness: 0.3 });
-    const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeL.position.set(-0.065, 0.02, 0.18);
-    const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-    eyeR.position.set(0.065, 0.02, 0.18);
-    headGroup.add(head, eyeL, eyeR);
-
-    if (gender === 'feminino') {
-      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.31, 0.3, 14), bodyMat);
-      skirt.position.y = 0.47;
-      skirt.castShadow = true;
-      bodyGroup.add(skirt);
-
-      const hairTop = new THREE.Mesh(
-        new THREE.SphereGeometry(0.215, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
-        hairMat
-      );
-      hairTop.position.set(0, 0.03, -0.01);
-      hairTop.rotation.x = -0.2;
-
-      const ponytail = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.035, 0.34, 10), hairMat);
-      ponytail.position.set(0, -0.1, -0.22);
-      ponytail.rotation.x = 0.35;
-
-      const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.03, 14), hatMat);
-      hatBrim.position.y = 0.18;
-      const hatCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.1, 14), hatMat);
-      hatCrown.position.y = 0.23;
-
-      headGroup.add(hairTop, ponytail, hatBrim, hatCrown);
-    } else {
-      const hairCap = new THREE.Mesh(
-        new THREE.SphereGeometry(0.205, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55),
-        hairMat
-      );
-      hairCap.position.set(0, 0.02, -0.02);
-      hairCap.rotation.x = -0.15;
-
-      const capCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.11, 12), hatMat);
-      capCrown.position.y = 0.2;
-      const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.03, 0.16), hatMat);
-      capVisor.position.set(0, 0.15, 0.16);
-
-      headGroup.add(hairCap, capCrown, capVisor);
-    }
-
-    bodyGroup.add(legLPivot, legRPivot, torso, armLPivot, armRPivot, headGroup);
-
-    const displayName = p.isAdmin ? `[ADM] ${p.name}` : p.name;
-    const nameSprite = createNameLabelSprite(displayName, Boolean(p.isAdmin));
-    nameSprite.position.y = 1.92;
-    g.add(nameSprite);
-
-    return {
-      g,
-      bodyGroup,
-      headGroup,
-      armLPivot,
-      armRPivot,
-      handLPivot,
-      handRPivot,
-      thumbL,
-      thumbR,
-      legLPivot,
-      legRPivot,
-      bodyMat,
-      hatMat,
-      nameSprite,
-    };
+  private buildAvatarVisual(p: MultiplayerPlayer) {
+    return buildStylizedAvatar(p);
   }
 
   // ---- Remote Multiplayer Sync API ----
@@ -3823,6 +4462,7 @@ export class HortaEngine {
         tyaw: p.yaw,
         name: p.name,
         color: p.color,
+        skinColor: p.skinColor || DEFAULT_SKIN_COLOR,
         gender: targetGender,
         isAdmin: targetAdmin,
       };
@@ -3843,6 +4483,11 @@ export class HortaEngine {
       av.color = p.color;
       av.bodyMat.color.set(p.color);
     }
+    const nextSkin = p.skinColor || DEFAULT_SKIN_COLOR;
+    if (av.skinColor !== nextSkin) {
+      av.skinColor = nextSkin;
+      applyAvatarSkinTone(av.skinMat, av.earInnerMat, nextSkin);
+    }
     if (av.name !== p.name || av.isAdmin !== targetAdmin) {
       av.name = p.name;
       av.isAdmin = targetAdmin;
@@ -3862,16 +4507,7 @@ export class HortaEngine {
     const av = this.remoteAvatars.get(id);
     if (!av) return;
     this.world.scene.remove(av.g);
-    av.g.traverse((obj) => {
-      const m = obj as THREE.Mesh | THREE.Sprite;
-      if ((m as THREE.Mesh).geometry) (m as THREE.Mesh).geometry.dispose();
-      const mat = (m as THREE.Mesh).material;
-      if (mat && !Array.isArray(mat)) {
-        const sm = mat as THREE.SpriteMaterial;
-        sm.map?.dispose();
-        mat.dispose();
-      }
-    });
+    disposeAvatarGroup(av.g);
     this.remoteAvatars.delete(id);
   }
 
@@ -4015,7 +4651,7 @@ export class HortaEngine {
       return;
     }
 
-    const useCenter = this.pointerLocked || !this.hasHoverNdc;
+    const useCenter = this.pointerLocked || this.touchpadGlideActive || !this.hasHoverNdc;
     TEMP_NDC.set(useCenter ? 0 : this.hoverNdcX, useCenter ? 0 : this.hoverNdcY);
     this.raycaster.setFromCamera(TEMP_NDC, this.camera);
     const hit = this.raycaster.intersectObjects(this.world.paintables, false)[0];
@@ -4033,7 +4669,7 @@ export class HortaEngine {
 
     const isErase =
       this.sprayMode === 'erase' || (this.isLockedPainting && this.lockedSprayForceErase);
-    const densityScale = this.sprayDensity === 1 ? 0.78 : this.sprayDensity === 3 ? 1.25 : 1.0;
+    const densityScale = this.sprayDensity === 1 ? 0.72 : this.sprayDensity === 3 ? 1.38 : 1.0;
     const radius = isErase
       ? Math.max(0.28, this.spraySize * 2.0)
       : clamp(this.spraySize * densityScale, 0.09, 0.65);
@@ -4079,33 +4715,72 @@ export class HortaEngine {
     TEMP_NDC.set(ndcX, ndcY);
     this.raycaster.setFromCamera(TEMP_NDC, this.camera);
     const hit = this.raycaster.intersectObjects(this.world.paintables, false)[0];
-    if (!hit || !hit.face) return false;
+    if (!hit || !hit.face) {
+      this.lastSprayPoint = null;
+      this.lastSprayNormal = null;
+      return false;
+    }
 
     const distToPlayer = hit.point.distanceTo(this.eye);
-    if (distToPlayer > 9.5) return false;
+    if (distToPlayer > 9.5) {
+      this.lastSprayPoint = null;
+      this.lastSprayNormal = null;
+      return false;
+    }
 
     TEMP_NORMAL_MAT.getNormalMatrix(hit.object.matrixWorld);
     TEMP_HIT_NORMAL.copy(hit.face.normal).applyMatrix3(TEMP_NORMAL_MAT).normalize();
 
     // Only allow vertical walls/surfaces above ground level (reject floors/roofs)
     if (Math.abs(TEMP_HIT_NORMAL.y) > 0.48 || hit.point.y < 0.14) {
+      this.lastSprayPoint = null;
+      this.lastSprayNormal = null;
       return false;
     }
 
     const effectiveMode = forceErase ? 'erase' : this.sprayMode;
     const minSpacing =
       effectiveMode === 'erase'
-        ? Math.max(0.08, this.spraySize * 0.42)
-        : Math.max(0.045, this.spraySize * 0.26);
+        ? Math.max(0.06, this.spraySize * 0.35)
+        : Math.max(0.025, this.spraySize * 0.14);
 
     if (!isInitial && this.lastSprayPoint && this.lastSprayPoint.distanceTo(hit.point) < minSpacing) {
       return true;
+    }
+
+    // Capture previous anchor BEFORE overwriting so we connect a seamless ribbon segment
+    let prevX: number | undefined;
+    let prevY: number | undefined;
+    let prevZ: number | undefined;
+    if (
+      !isInitial &&
+      effectiveMode === 'paint' &&
+      this.lastSprayPoint &&
+      this.lastSprayNormal &&
+      this.lastSprayNormal.dot(TEMP_HIT_NORMAL) > 0.88
+    ) {
+      const segDist = this.lastSprayPoint.distanceTo(hit.point);
+      const planeDelta = Math.abs(
+        (hit.point.x - this.lastSprayPoint.x) * TEMP_HIT_NORMAL.x +
+          (hit.point.y - this.lastSprayPoint.y) * TEMP_HIT_NORMAL.y +
+          (hit.point.z - this.lastSprayPoint.z) * TEMP_HIT_NORMAL.z
+      );
+      if (segDist >= minSpacing && segDist <= 4.5 && planeDelta < 0.09) {
+        prevX = this.lastSprayPoint.x;
+        prevY = this.lastSprayPoint.y;
+        prevZ = this.lastSprayPoint.z;
+      }
     }
 
     if (!this.lastSprayPoint) {
       this.lastSprayPoint = hit.point.clone();
     } else {
       this.lastSprayPoint.copy(hit.point);
+    }
+    if (!this.lastSprayNormal) {
+      this.lastSprayNormal = TEMP_HIT_NORMAL.clone();
+    } else {
+      this.lastSprayNormal.copy(TEMP_HIT_NORMAL);
     }
 
     const now = performance.now();
@@ -4128,7 +4803,8 @@ export class HortaEngine {
       return removed > 0;
     }
 
-    const densityScale = this.sprayDensity === 1 ? 0.78 : this.sprayDensity === 3 ? 1.25 : 1.0;
+    // All 3 strengths produce smooth continuous paint ribbons with scaled nozzle width (no lumpy double dots)
+    const densityScale = this.sprayDensity === 1 ? 0.72 : this.sprayDensity === 3 ? 1.38 : 1.0;
     const baseSize = clamp(this.spraySize * densityScale, 0.09, 0.65);
     const batchId = this.activeSprayBatchId ?? undefined;
 
@@ -4139,35 +4815,26 @@ export class HortaEngine {
       }
     }
 
-    const emitStroke = (px: number, py: number, pz: number, sz: number) => {
-      const stroke: Omit<SprayStroke, 'id'> = {
-        x: +px.toFixed(3),
-        y: +py.toFixed(3),
-        z: +pz.toFixed(3),
-        nx: +TEMP_HIT_NORMAL.x.toFixed(3),
-        ny: +TEMP_HIT_NORMAL.y.toFixed(3),
-        nz: +TEMP_HIT_NORMAL.z.toFixed(3),
-        color: this.sprayColor,
-        size: +sz.toFixed(3),
-      };
-      this.addSprayDecal({ ...stroke, localBatchId: batchId });
-      this.callbacks.onRequestSprayPaint?.(stroke);
+    const stroke: Omit<SprayStroke, 'id'> = {
+      x: +hit.point.x.toFixed(3),
+      y: +hit.point.y.toFixed(3),
+      z: +hit.point.z.toFixed(3),
+      nx: +TEMP_HIT_NORMAL.x.toFixed(3),
+      ny: +TEMP_HIT_NORMAL.y.toFixed(3),
+      nz: +TEMP_HIT_NORMAL.z.toFixed(3),
+      color: this.sprayColor,
+      size: +baseSize.toFixed(3),
     };
-
-    emitStroke(hit.point.x, hit.point.y, hit.point.z, baseSize);
-
-    if (this.sprayDensity === 3) {
-      TEMP_TANGENT.set(-TEMP_HIT_NORMAL.z, 0, TEMP_HIT_NORMAL.x).normalize();
-      const spread = baseSize * 0.44;
-      emitStroke(
-        hit.point.x + TEMP_TANGENT.x * spread,
-        hit.point.y + spread * 0.34,
-        hit.point.z + TEMP_TANGENT.z * spread,
-        Math.max(0.09, baseSize * 0.68)
-      );
+    if (prevX !== undefined && prevY !== undefined && prevZ !== undefined) {
+      stroke.px = +prevX.toFixed(3);
+      stroke.py = +prevY.toFixed(3);
+      stroke.pz = +prevZ.toFixed(3);
     }
 
-    if (now - this.lastSpraySfxAt > 110) {
+    this.addSprayDecal({ ...stroke, localBatchId: batchId });
+    this.callbacks.onRequestSprayPaint?.(stroke);
+
+    if (now - this.lastSpraySfxAt > 95) {
       this.lastSpraySfxAt = now;
       this.sound.playSpray();
     }
@@ -4182,6 +4849,7 @@ export class HortaEngine {
       this.mobileSprayHold = false;
       this.activeSprayBatchId = null;
       this.lastSprayPoint = null;
+      this.lastSprayNormal = null;
       return;
     }
     if (!this.hasSpray || !this.sprayActive || this.mode !== 'e' || this.phase !== 'play') return;
@@ -4196,6 +4864,7 @@ export class HortaEngine {
     } else {
       this.activeSprayBatchId = null;
       this.lastSprayPoint = null;
+      this.lastSprayNormal = null;
     }
   }
 
@@ -4213,7 +4882,6 @@ export class HortaEngine {
       });
       if (removedStrokes.length > 0) {
         this.rebuildSprayInstances();
-        // Sync tiny precise erase points to server for multiplayer consistency
         const step = Math.max(1, Math.floor(removedStrokes.length / 8));
         for (let i = 0; i < removedStrokes.length; i += step) {
           const pt = removedStrokes[i];
@@ -4234,6 +4902,9 @@ export class HortaEngine {
       x: number;
       y: number;
       z: number;
+      px?: number;
+      py?: number;
+      pz?: number;
       nx: number;
       ny: number;
       nz: number;
@@ -4242,28 +4913,83 @@ export class HortaEngine {
     }
   ) {
     TEMP_VEC3.set(stroke.nx, stroke.ny, stroke.nz).normalize();
-    const offset = 0.022 + (slot % 32) * 0.001;
+    const diameter = stroke.size * 2;
+    const capOffset = 0.022 + (slot % 40) * 0.0008;
+    TEMP_COLOR.set(stroke.color);
+
+    // 1. Round joint cap at endpoint (x, y, z)
     TEMP_POS.set(
-      stroke.x + TEMP_VEC3.x * offset,
-      stroke.y + TEMP_VEC3.y * offset,
-      stroke.z + TEMP_VEC3.z * offset
+      stroke.x + TEMP_VEC3.x * capOffset,
+      stroke.y + TEMP_VEC3.y * capOffset,
+      stroke.z + TEMP_VEC3.z * capOffset
     );
     TEMP_QUAT.setFromUnitVectors(SPRAY_NORMAL_REF, TEMP_VEC3);
-    TEMP_SCALE.set(stroke.size * 2, stroke.size * 2, 1);
+    TEMP_SCALE.set(diameter, diameter, 1);
     TEMP_MAT4.compose(TEMP_POS, TEMP_QUAT, TEMP_SCALE);
     this.sprayInstancedMesh.setMatrixAt(slot, TEMP_MAT4);
-    TEMP_COLOR.set(stroke.color);
     this.sprayInstancedMesh.setColorAt(slot, TEMP_COLOR);
+
+    // 2. Continuous oriented ribbon quad bridging (px, py, pz) -> (x, y, z)
+    let wroteRibbon = false;
+    if (
+      typeof stroke.px === 'number' &&
+      typeof stroke.py === 'number' &&
+      typeof stroke.pz === 'number'
+    ) {
+      // Project stroke direction onto the wall plane orthogonal to N
+      const dx = stroke.x - stroke.px;
+      const dy = stroke.y - stroke.py;
+      const dz = stroke.z - stroke.pz;
+      const proj = dx * TEMP_VEC3.x + dy * TEMP_VEC3.y + dz * TEMP_VEC3.z;
+      TEMP_TANGENT.set(
+        dx - TEMP_VEC3.x * proj,
+        dy - TEMP_VEC3.y * proj,
+        dz - TEMP_VEC3.z * proj
+      );
+      const segLen = TEMP_TANGENT.length();
+      if (segLen > 0.004 && segLen <= 5.0) {
+        TEMP_TANGENT.divideScalar(segLen);
+        // Right-handed basis [T, B = N x T, N] => (T x B) . N = +1
+        TEMP_BITANGENT.crossVectors(TEMP_VEC3, TEMP_TANGENT).normalize();
+        TEMP_BASIS.makeBasis(TEMP_TANGENT, TEMP_BITANGENT, TEMP_VEC3);
+        TEMP_QUAT.setFromRotationMatrix(TEMP_BASIS);
+
+        const ribOffset = capOffset - 0.00025;
+        TEMP_POS.set(
+          (stroke.px + stroke.x) * 0.5 + TEMP_VEC3.x * ribOffset,
+          (stroke.py + stroke.y) * 0.5 + TEMP_VEC3.y * ribOffset,
+          (stroke.pz + stroke.z) * 0.5 + TEMP_VEC3.z * ribOffset
+        );
+        TEMP_SCALE.set(segLen + 0.004, diameter, 1);
+        TEMP_MAT4.compose(TEMP_POS, TEMP_QUAT, TEMP_SCALE);
+        this.sprayRibbonInstancedMesh.setMatrixAt(slot, TEMP_MAT4);
+        this.sprayRibbonInstancedMesh.setColorAt(slot, TEMP_COLOR);
+        wroteRibbon = true;
+      }
+    }
+
+    if (!wroteRibbon) {
+      TEMP_SCALE.set(0, 0, 0);
+      TEMP_MAT4.compose(TEMP_POS, TEMP_QUAT, TEMP_SCALE);
+      this.sprayRibbonInstancedMesh.setMatrixAt(slot, TEMP_MAT4);
+      this.sprayRibbonInstancedMesh.setColorAt(slot, TEMP_COLOR);
+    }
   }
 
   private rebuildSprayInstances() {
     for (let i = 0; i < this.sprayStrokesData.length; i++) {
       this.writeSprayInstanceAt(i, this.sprayStrokesData[i]);
     }
-    this.sprayInstancedMesh.count = this.sprayStrokesData.length;
+    const count = this.sprayStrokesData.length;
+    this.sprayInstancedMesh.count = count;
     this.sprayInstancedMesh.instanceMatrix.needsUpdate = true;
     if (this.sprayInstancedMesh.instanceColor) {
       this.sprayInstancedMesh.instanceColor.needsUpdate = true;
+    }
+    this.sprayRibbonInstancedMesh.count = count;
+    this.sprayRibbonInstancedMesh.instanceMatrix.needsUpdate = true;
+    if (this.sprayRibbonInstancedMesh.instanceColor) {
+      this.sprayRibbonInstancedMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -4272,6 +4998,9 @@ export class HortaEngine {
     x: number;
     y: number;
     z: number;
+    px?: number;
+    py?: number;
+    pz?: number;
     nx: number;
     ny: number;
     nz: number;
@@ -4290,11 +5019,18 @@ export class HortaEngine {
       if (removed?.id) this.sprayDecalIds.delete(removed.id);
       this.rebuildSprayInstances();
     } else {
-      this.writeSprayInstanceAt(this.sprayStrokesData.length - 1, stroke);
-      this.sprayInstancedMesh.count = this.sprayStrokesData.length;
+      const slot = this.sprayStrokesData.length - 1;
+      this.writeSprayInstanceAt(slot, stroke);
+      const count = this.sprayStrokesData.length;
+      this.sprayInstancedMesh.count = count;
       this.sprayInstancedMesh.instanceMatrix.needsUpdate = true;
       if (this.sprayInstancedMesh.instanceColor) {
         this.sprayInstancedMesh.instanceColor.needsUpdate = true;
+      }
+      this.sprayRibbonInstancedMesh.count = count;
+      this.sprayRibbonInstancedMesh.instanceMatrix.needsUpdate = true;
+      if (this.sprayRibbonInstancedMesh.instanceColor) {
+        this.sprayRibbonInstancedMesh.instanceColor.needsUpdate = true;
       }
     }
   }
@@ -4303,10 +5039,32 @@ export class HortaEngine {
     const r2 = radius * radius;
     const before = this.sprayStrokesData.length;
     this.sprayStrokesData = this.sprayStrokesData.filter((s) => {
-      const dx = s.x - x;
-      const dy = s.y - y;
-      const dz = s.z - z;
-      const keep = dx * dx + dy * dy + dz * dz > r2;
+      let distSq: number;
+      if (
+        typeof s.px === 'number' &&
+        typeof s.py === 'number' &&
+        typeof s.pz === 'number'
+      ) {
+        // Closest point on continuous segment P -> C
+        const vx = s.x - s.px;
+        const vy = s.y - s.py;
+        const vz = s.z - s.pz;
+        const lenSq = vx * vx + vy * vy + vz * vz;
+        const t =
+          lenSq > 1e-6
+            ? clamp(((x - s.px) * vx + (y - s.py) * vy + (z - s.pz) * vz) / lenSq, 0, 1)
+            : 1;
+        const cx = s.px + vx * t - x;
+        const cy = s.py + vy * t - y;
+        const cz = s.pz + vz * t - z;
+        distSq = cx * cx + cy * cy + cz * cz;
+      } else {
+        const dx = s.x - x;
+        const dy = s.y - y;
+        const dz = s.z - z;
+        distSq = dx * dx + dy * dy + dz * dz;
+      }
+      const keep = distSq > r2;
       if (!keep && s.id) {
         this.sprayDecalIds.delete(s.id);
       }
@@ -4336,8 +5094,11 @@ export class HortaEngine {
     this.localSprayUndoIds = [];
     this.activeSprayBatchId = null;
     this.lastSprayPoint = null;
+    this.lastSprayNormal = null;
     this.sprayInstancedMesh.count = 0;
     this.sprayInstancedMesh.instanceMatrix.needsUpdate = true;
+    this.sprayRibbonInstancedMesh.count = 0;
+    this.sprayRibbonInstancedMesh.instanceMatrix.needsUpdate = true;
     this.emitHud();
   }
 
@@ -4351,6 +5112,7 @@ export class HortaEngine {
       this.lastSprayPoint = null;
       this.sprayPreviewGroup.visible = false;
     }
+    this.updateCamera();
     this.emitHud();
   }
 
@@ -4386,6 +5148,7 @@ export class HortaEngine {
         id: 'local',
         name: this.localProfile.name,
         color: this.localProfile.color,
+        skinColor: this.localProfile.skinColor,
         gender: this.localProfile.gender,
         role: 'aluno',
         isAdmin: this.isAdmin,
@@ -4421,6 +5184,7 @@ export class HortaEngine {
         tyaw: this.yaw,
         name: this.localProfile.name,
         color: this.localProfile.color,
+        skinColor: this.localProfile.skinColor,
         gender: this.localProfile.gender,
         isAdmin: this.isAdmin,
       };
@@ -4435,18 +5199,81 @@ export class HortaEngine {
     this.localAvatar.g.rotation.y = yaw;
   }
 
-  private syncLocalAvatarPose() {
+  private syncLocalAvatarPose(targetYaw = this.yaw) {
     this.ensureLocalAvatar();
     if (!this.localAvatar) return;
     this.localAvatar.g.visible = true;
     this.localAvatar.g.position.set(this.eye.x, Math.max(0, this.eye.y - 1.7), this.eye.z);
-    this.localAvatar.g.rotation.y += wrapAngle(this.yaw - this.localAvatar.g.rotation.y) * 0.25;
+    this.localAvatar.g.rotation.y += wrapAngle(targetYaw - this.localAvatar.g.rotation.y) * 0.28;
   }
 
-  public setLocalProfile(profile: { name: string; color: string; gender: AvatarGender }) {
+  public setThirdPerson(enabled: boolean) {
+    this.thirdPerson = enabled;
+    if (enabled) {
+      this.avatarFacingYaw = this.yaw;
+      this.pit = clamp(this.pit, -0.78, 0.48);
+    }
+    this.updateCamera();
+    this.emitHud();
+  }
+
+  public toggleThirdPerson() {
+    this.setThirdPerson(!this.thirdPerson);
+    this.callbacks.onToast(this.thirdPerson ? 'Câmera em 3ª pessoa' : 'Câmera em 1ª pessoa');
+  }
+
+  public setCameraLocked(locked: boolean) {
+    this.cameraLocked = locked;
+    if (locked) {
+      this.avatarFacingYaw = this.yaw;
+    }
+    this.updateCamera();
+    this.emitHud();
+  }
+
+  public toggleCameraLock(usePointerLock = false) {
+    if (usePointerLock) {
+      if (this.pointerLocked) {
+        this.exitPointerLock();
+        this.cameraLocked = false;
+      } else {
+        this.cameraLocked = true;
+        this.requestPointerLock();
+      }
+      this.updateCamera();
+      this.emitHud();
+      return;
+    }
+    this.cameraLocked = !this.cameraLocked;
+    if (this.cameraLocked) {
+      this.avatarFacingYaw = this.yaw;
+    }
+    this.callbacks.onToast(this.cameraLocked ? 'Trava de câmera ativada' : 'Câmera livre');
+    this.updateCamera();
+    this.emitHud();
+  }
+
+  public setSprintHeld(active: boolean) {
+    this.sprintHeld = active;
+    if (!active) this.sprintToggled = false;
+    this.emitHud();
+  }
+
+  public toggleSprint() {
+    this.sprintToggled = !this.sprintToggled;
+    this.emitHud();
+  }
+
+  public setLocalProfile(profile: {
+    name: string;
+    color: string;
+    skinColor?: string;
+    gender: AvatarGender;
+  }) {
     const clean = {
       name: cleanName(profile.name) || 'Visitante',
       color: profile.color,
+      skinColor: profile.skinColor || this.localProfile.skinColor || DEFAULT_SKIN_COLOR,
       gender: profile.gender,
     };
     const genderChanged = this.localProfile.gender !== clean.gender;
@@ -4454,10 +5281,16 @@ export class HortaEngine {
     if (this.localAvatar) {
       if (genderChanged) {
         this.world.scene.remove(this.localAvatar.g);
+        disposeAvatarGroup(this.localAvatar.g);
         this.localAvatar = null;
-        if (this.photoMode) this.syncLocalAvatarPose();
+        if (this.photoMode || this.isExploreThirdPersonActive()) this.syncLocalAvatarPose();
       } else {
+        this.localAvatar.color = clean.color;
         this.localAvatar.bodyMat.color.set(clean.color);
+        if (this.localAvatar.skinColor !== clean.skinColor) {
+          this.localAvatar.skinColor = clean.skinColor;
+          applyAvatarSkinTone(this.localAvatar.skinMat, this.localAvatar.earInnerMat, clean.skinColor);
+        }
         if (this.localAvatar.name !== clean.name) {
           this.localAvatar.name = clean.name;
           this.localAvatar.g.remove(this.localAvatar.nameSprite);
@@ -4466,7 +5299,7 @@ export class HortaEngine {
           oldMat.dispose();
           const displayName = this.isAdmin ? `[ADM] ${clean.name}` : clean.name;
           this.localAvatar.nameSprite = createNameLabelSprite(displayName, this.isAdmin);
-          this.localAvatar.nameSprite.position.y = 1.92;
+          this.localAvatar.nameSprite.position.y = this.isAdmin ? 2.04 : 1.94;
           this.localAvatar.g.add(this.localAvatar.nameSprite);
         }
       }
@@ -4548,7 +5381,7 @@ export class HortaEngine {
       const pad = Math.max(12, Math.round(out.width * 0.015));
       const fontSize = Math.max(14, Math.round(out.width * 0.014));
       ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", Arial, sans-serif`;
-      const label = `Horta Escolar 3D · ${new Date().toLocaleDateString('pt-BR')}`;
+      const label = `Cultivando o Futuro · ${new Date().toLocaleDateString('pt-BR')}`;
       const metrics = ctx.measureText(label);
       const boxW = metrics.width + 20;
       const boxH = fontSize + 14;
@@ -4572,8 +5405,9 @@ export class HortaEngine {
     }
     if (this.localAvatar) {
       this.world.scene.remove(this.localAvatar.g);
+      disposeAvatarGroup(this.localAvatar.g);
       this.localAvatar = null;
-      if (this.photoMode) this.syncLocalAvatarPose();
+      if (this.photoMode || this.isExploreThirdPersonActive()) this.syncLocalAvatarPose();
     }
     this.emitHud();
   }
@@ -4612,6 +5446,7 @@ export class HortaEngine {
   public setAdminInvisible(enabled: boolean) {
     if (!this.isAdmin) return;
     this.adminInvisible = enabled;
+    this.updateCamera();
     this.emitHud();
   }
 
@@ -5047,6 +5882,58 @@ export class HortaEngine {
     };
   }
 
+  public setPresentationCamera(
+    pos: [number, number, number],
+    lookAt: [number, number, number],
+    fov?: number,
+    instant = false
+  ) {
+    const aspect = Math.max(0.4, this.camera.aspect || 1.6);
+    const portraitBoost = aspect < 1 ? clamp((1 - aspect) * 18, 0, 14) : 0;
+    const targetFov = clamp((fov ?? this.baseFov) + portraitBoost, 38, 76);
+    if (!this.presentationCam) {
+      this.tourTween = null;
+      this.exitPointerLock();
+      this.camera.far = 320;
+      this.camera.updateProjectionMatrix();
+      this.presentationCam = {
+        pos: new THREE.Vector3(pos[0], pos[1], pos[2]),
+        look: new THREE.Vector3(lookAt[0], lookAt[1], lookAt[2]),
+        curLook: new THREE.Vector3(lookAt[0], lookAt[1], lookAt[2]),
+        fov: targetFov,
+        initialized: false,
+      };
+    } else {
+      this.presentationCam.pos.set(pos[0], pos[1], pos[2]);
+      this.presentationCam.look.set(lookAt[0], lookAt[1], lookAt[2]);
+      this.presentationCam.fov = targetFov;
+      if (instant) {
+        this.presentationCam.initialized = false;
+      }
+    }
+    if (instant) {
+      this.camera.position.set(pos[0], pos[1], pos[2]);
+      this.presentationCam.curLook.set(lookAt[0], lookAt[1], lookAt[2]);
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+      this.camera.lookAt(this.presentationCam.curLook);
+      this.presentationCam.initialized = true;
+    }
+  }
+
+  public clearPresentationCamera() {
+    if (!this.presentationCam) return;
+    this.presentationCam = null;
+    this.camera.far = 250;
+    this.camera.fov = this.baseFov;
+    this.camera.updateProjectionMatrix();
+    this.updateCamera();
+  }
+
+  public isSoftwareWebGl(): boolean {
+    return this.isSoftwareGl;
+  }
+
   public setInvertOrbit(inv: boolean) {
     this.inv = inv ? -1 : 1;
   }
@@ -5072,7 +5959,7 @@ export class HortaEngine {
     this.world.doors.forEach((d) => {
       if (d.grp === grp) d.target = next ? 1 : 0;
     });
-    this.sound.playDoor();
+    this.sound.playDoor(next);
     this.callbacks.onRequestDoorToggle?.(grp, next);
     this.emitHud();
   }
@@ -5082,7 +5969,7 @@ export class HortaEngine {
     this.world.doors.forEach((d) => {
       d.target = next ? 1 : 0;
     });
-    this.sound.playDoor();
+    this.sound.playDoor(next);
     this.callbacks.onRequestDoorToggle?.('all', next);
     this.emitHud();
   }
@@ -5159,7 +6046,7 @@ export class HortaEngine {
     this.world.doors.forEach((d) => {
       if (d.grp === 'rua') d.target = 1;
     });
-    this.sound.playDoor();
+    this.sound.playDoor(true);
     this.syncLocalAvatarAt(22.0, 57.5, -Math.PI / 2);
     if (this.localAvatar) {
       this.localAvatar.pose = 'none';
@@ -5172,12 +6059,16 @@ export class HortaEngine {
   private finishGateCutscene() {
     this.phase = 'play';
     this.mode = 'e';
+    this.thirdPerson = false;
     this.isSitting = false;
+    this.pendingYawDelta = 0;
+    this.pendingPitDelta = 0;
     this.eye.set(14.2, 1.7, 57.5);
     this.prevEyeX = 14.2;
     this.prevEyeZ = 57.5;
     this.yaw = -Math.PI / 2;
-    this.pit = -0.04;
+    this.avatarFacingYaw = -Math.PI / 2;
+    this.pit = -0.06;
     if (this.localAvatar) {
       this.localAvatar.g.visible = false;
     }
@@ -5211,11 +6102,50 @@ export class HortaEngine {
     this.world.updatePodium(visuals);
   }
 
+  public isProerdPledged(): boolean {
+    return this.proerdPledged;
+  }
+
+  public completeProerdPledge(): boolean {
+    const pm = this.world.proerdMascot.pos;
+    this.proerdCelebrateUntil = Date.now() + 2800;
+    this.spawnSparks(pm.x, 1.85, pm.z, 36, 0, 0);
+    if (this.proerdPledged) {
+      this.sound.playChime();
+      return false;
+    }
+    this.proerdPledged = true;
+    this.score += 10;
+    try {
+      localStorage.setItem('horta_proerd_pledge', '1');
+    } catch {
+      // ignore storage failure
+    }
+    this.sound.playMissionComplete();
+    this.emitHud();
+    return true;
+  }
+
   public getSprayStrokes(): SprayStroke[] {
-    return this.sprayStrokesData.map((s, idx) => ({
-      ...s,
-      id: s.id || `sp_l_${idx}`,
-    }));
+    return this.sprayStrokesData.map((s, idx) => {
+      const out: SprayStroke = {
+        id: s.id || `sp_l_${idx}`,
+        x: s.x,
+        y: s.y,
+        z: s.z,
+        nx: s.nx,
+        ny: s.ny,
+        nz: s.nz,
+        color: s.color,
+        size: s.size,
+      };
+      if (typeof s.px === 'number' && typeof s.py === 'number' && typeof s.pz === 'number') {
+        out.px = s.px;
+        out.py = s.py;
+        out.pz = s.pz;
+      }
+      return out;
+    });
   }
 
   public getAdoptionsMap(): Record<string, string> {
@@ -5389,12 +6319,15 @@ export class HortaEngine {
     window.removeEventListener('orientationchange', this.onOrientationBound);
     window.visualViewport?.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('blur', this.onWindowBlurBound);
+    window.removeEventListener('pagehide', this.onWindowBlurBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('mouseup', this.onMouseUpBound);
     document.removeEventListener('mousemove', this.onMouseMoveBound);
     document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
     document.removeEventListener('pointerlockerror', this.onPointerLockErrorBound);
+    cv.removeEventListener('mouseleave', this.onCanvasMouseLeaveBound);
     cv.removeEventListener('contextmenu', this.onContextMenuBound);
     cv.removeEventListener('pointerdown', this.onPointerDownBound);
     cv.removeEventListener('pointermove', this.onPointerMoveBound);
@@ -5422,6 +6355,8 @@ export class HortaEngine {
 
     this.sprayMat.map?.dispose();
     this.sprayMat.dispose();
+    this.sprayRibbonMat.map?.dispose();
+    this.sprayRibbonMat.dispose();
     this.sprayGeo.dispose();
     this.dropGeo.dispose();
     this.dropMat.dispose();

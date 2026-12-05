@@ -1,5 +1,5 @@
 import express from 'express';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,6 +38,22 @@ type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
 type GoalCelebrationType = 'supremo' | 'normal' | 'equipe' | 'contra';
 type SaveCelebrationType = 'defesaca' | 'milagre';
 
+type SpotifyEmbedType = 'playlist' | 'artist' | 'track' | 'album';
+type RoomMusicSource = 'spotify' | 'youtube' | 'audio';
+
+interface RoomMusicState {
+  id: string;
+  source: RoomMusicSource;
+  title: string;
+  subtitle: string;
+  embedType?: SpotifyEmbedType;
+  mediaId?: string;
+  audioUrl?: string;
+  artworkUrl?: string;
+  setBy: string;
+  setAt: number;
+}
+
 interface AdminWorldState {
   skyPreset: SkyPreset;
   rain: boolean;
@@ -46,6 +62,7 @@ interface AdminWorldState {
   chalkboardText: string;
   announcement: string;
   announcementAt: number;
+  roomMusic?: RoomMusicState | null;
 }
 
 interface PlayerState {
@@ -91,6 +108,9 @@ interface SprayStroke {
   x: number;
   y: number;
   z: number;
+  px?: number;
+  py?: number;
+  pz?: number;
   nx: number;
   ny: number;
   nz: number;
@@ -117,6 +137,178 @@ interface RoomState {
 }
 
 const rooms = new Map<string, RoomState>();
+
+interface AdminSessionRecord {
+  playerId: string;
+  roomId: string;
+  lastMusicReqAt: number;
+}
+const adminSessions = new Map<string, AdminSessionRecord>();
+
+function parseAllowedSpotifyLink(
+  raw: string
+): { embedType: SpotifyEmbedType; spotifyId: string } | null {
+  const trimmed = raw.trim().slice(0, 400);
+  if (!trimmed) return null;
+  const uriMatch = /^spotify:(track|playlist|album|artist):([a-zA-Z0-9]{22})$/.exec(trimmed);
+  if (uriMatch) {
+    return { embedType: uriMatch[1] as SpotifyEmbedType, spotifyId: uriMatch[2] };
+  }
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const host = u.hostname.toLowerCase();
+    if (host !== 'open.spotify.com' && host !== 'play.spotify.com') return null;
+    const m =
+      /^\/(?:embed\/)?(?:intl-[a-z-]+\/)?(track|playlist|album|artist)\/([a-zA-Z0-9]{22})(?:\/|$)/.exec(
+        u.pathname
+      );
+    if (!m) return null;
+    return { embedType: m[1] as SpotifyEmbedType, spotifyId: m[2] };
+  } catch {
+    return null;
+  }
+}
+
+function parseAllowedYouTubeLink(raw: string): { videoId: string } | null {
+  const trimmed = raw.trim().slice(0, 400);
+  if (!trimmed) return null;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const u = new URL(withProto);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const host = u.hostname.toLowerCase();
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = u.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (
+      host === 'youtube.com' ||
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'www.youtube-nocookie.com'
+    ) {
+      if (u.pathname === '/watch') {
+        candidate = u.searchParams.get('v') || '';
+      } else {
+        const m = /^\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(u.pathname);
+        if (m) candidate = m[1];
+      }
+    } else {
+      return null;
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? { videoId: candidate } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTrustedItunesAudioUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length > 500) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && u.hostname.toLowerCase() === 'audio-ssl.itunes.apple.com';
+  } catch {
+    return false;
+  }
+}
+
+function isTrustedArtworkUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length > 500) return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return /^is\d+-ssl\.mzstatic\.com$/.test(h) || h === 'i.ytimg.com';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeRoomMusicPayload(
+  raw: unknown,
+  adminName: string
+): RoomMusicState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const source = String(obj.source || '');
+  const title = sanitizeText(obj.title, 72) || 'Música da sala';
+  const subtitle = sanitizeText(obj.subtitle, 84) || 'Colocada pelo administrador';
+  const now = Date.now();
+
+  if (source === 'spotify') {
+    const embedType = String(obj.embedType || '');
+    const mediaId = String(obj.mediaId || '');
+    if (
+      (embedType === 'track' ||
+        embedType === 'playlist' ||
+        embedType === 'album' ||
+        embedType === 'artist') &&
+      /^[a-zA-Z0-9]{22}$/.test(mediaId)
+    ) {
+      return {
+        id: `sp_${embedType}_${mediaId}_${now.toString(36)}`,
+        source: 'spotify',
+        title,
+        subtitle,
+        embedType,
+        mediaId,
+        setBy: adminName,
+        setAt: now,
+      };
+    }
+    return null;
+  }
+
+  if (source === 'youtube') {
+    const mediaId = String(obj.mediaId || '');
+    if (/^[a-zA-Z0-9_-]{11}$/.test(mediaId)) {
+      return {
+        id: `yt_${mediaId}_${now.toString(36)}`,
+        source: 'youtube',
+        title,
+        subtitle,
+        mediaId,
+        artworkUrl: `https://i.ytimg.com/vi/${mediaId}/hqdefault.jpg`,
+        setBy: adminName,
+        setAt: now,
+      };
+    }
+    return null;
+  }
+
+  if (source === 'audio') {
+    if (!isTrustedItunesAudioUrl(obj.audioUrl)) return null;
+    const artworkUrl = isTrustedArtworkUrl(obj.artworkUrl) ? obj.artworkUrl : undefined;
+    return {
+      id: `au_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      source: 'audio',
+      title,
+      subtitle,
+      audioUrl: obj.audioUrl,
+      artworkUrl,
+      setBy: adminName,
+      setAt: now,
+    };
+  }
+
+  return null;
+}
+
+function findVerifiedAdminSession(authHeader: unknown): AdminSessionRecord | null {
+  if (typeof authHeader !== 'string') return null;
+  const m = /^Bearer\s+([a-f0-9]{64})$/i.exec(authHeader.trim());
+  if (!m) return null;
+  const submittedBuf = Buffer.from(m[1].toLowerCase(), 'utf8');
+  for (const [token, rec] of adminSessions.entries()) {
+    const tokenBuf = Buffer.from(token, 'utf8');
+    if (tokenBuf.length === submittedBuf.length && timingSafeEqual(tokenBuf, submittedBuf)) {
+      return rec;
+    }
+  }
+  return null;
+}
 
 function sanitizeRoomId(raw: string | null | undefined): string {
   const cleaned = String(raw || 'escola')
@@ -163,6 +355,7 @@ function getOrCreateRoom(roomId: string): RoomState {
         chalkboardText: 'Horta Escolar 3D\nBem-vindos à nossa escola!',
         announcement: '',
         announcementAt: 0,
+        roomMusic: null,
       },
       chat: [],
       sprayStrokes: [],
@@ -211,6 +404,153 @@ async function startServer() {
     });
   });
 
+  // Admin-only music search (queries fixed official iTunes BR Search API — zero arbitrary URL fetch)
+  app.get('/api/admin/music/search', async (req, res) => {
+    const session = findVerifiedAdminSession(req.headers.authorization);
+    if (!session) {
+      res.status(403).json({ error: 'Apenas o administrador pode pesquisar músicas.' });
+      return;
+    }
+    const now = Date.now();
+    if (now - session.lastMusicReqAt < 350) {
+      res.status(429).json({ error: 'Aguarde um instante antes de pesquisar novamente.' });
+      return;
+    }
+    session.lastMusicReqAt = now;
+
+    const q = sanitizeText(req.query.q, 80);
+    if (q.length < 2) {
+      res.json({ results: [] });
+      return;
+    }
+
+    try {
+      const apiUrl = new URL('https://itunes.apple.com/search');
+      apiUrl.searchParams.set('term', q);
+      apiUrl.searchParams.set('entity', 'song');
+      apiUrl.searchParams.set('country', 'BR');
+      apiUrl.searchParams.set('limit', '12');
+
+      const upstream = await fetch(apiUrl.toString(), {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: 'Falha ao consultar catálogo de músicas.' });
+        return;
+      }
+      const data = (await upstream.json()) as {
+        results?: Array<Record<string, unknown>>;
+      };
+      const results = (Array.isArray(data.results) ? data.results : [])
+        .filter((item) => isTrustedItunesAudioUrl(item.previewUrl))
+        .slice(0, 10)
+        .map((item) => {
+          const trackId = String(item.trackId ?? '');
+          const trackName = sanitizeText(item.trackName, 70) || 'Faixa';
+          const artistName = sanitizeText(item.artistName, 50) || 'Artista';
+          const albumName = sanitizeText(item.collectionName, 50);
+          const rawArt = String(item.artworkUrl100 ?? '').replace('100x100bb', '200x200bb');
+          const artworkUrl = isTrustedArtworkUrl(rawArt) ? rawArt : undefined;
+          return {
+            id: `itunes_${trackId}`,
+            title: trackName,
+            artist: artistName,
+            subtitle: albumName ? `${artistName} · ${albumName}` : artistName,
+            audioUrl: String(item.previewUrl),
+            artworkUrl,
+            durationMs: clampNum(item.trackTimeMillis, 0, 900000, 30000),
+          };
+        });
+      res.json({ results });
+    } catch {
+      res.status(502).json({ error: 'Não foi possível pesquisar agora. Tente novamente.' });
+    }
+  });
+
+  // Admin-only music link resolver (reconstructs canonical Spotify/YouTube URLs before oEmbed lookup)
+  app.get('/api/admin/music/resolve', async (req, res) => {
+    const session = findVerifiedAdminSession(req.headers.authorization);
+    if (!session) {
+      res.status(403).json({ error: 'Apenas o administrador pode adicionar músicas por link.' });
+      return;
+    }
+    const now = Date.now();
+    if (now - session.lastMusicReqAt < 300) {
+      res.status(429).json({ error: 'Aguarde um instante.' });
+      return;
+    }
+    session.lastMusicReqAt = now;
+
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim().slice(0, 400) : '';
+    const sp = parseAllowedSpotifyLink(rawUrl);
+    if (sp) {
+      const labelMap: Record<SpotifyEmbedType, string> = {
+        track: 'Música do Spotify',
+        playlist: 'Playlist do Spotify',
+        album: 'Álbum do Spotify',
+        artist: 'Artista do Spotify',
+      };
+      let title = labelMap[sp.embedType];
+      const subtitle = `Spotify · ${labelMap[sp.embedType]}`;
+      try {
+        const canonical = `https://open.spotify.com/${sp.embedType}/${sp.spotifyId}`;
+        const oembed = new URL('https://open.spotify.com/oembed');
+        oembed.searchParams.set('url', canonical);
+        const r = await fetch(oembed.toString(), { signal: AbortSignal.timeout(4000) });
+        if (r.ok) {
+          const j = (await r.json()) as { title?: unknown };
+          const cleanTitle = sanitizeText(j.title, 72);
+          if (cleanTitle) title = cleanTitle;
+        }
+      } catch {
+        // Keep fallback label
+      }
+      res.json({
+        source: 'spotify',
+        embedType: sp.embedType,
+        mediaId: sp.spotifyId,
+        title,
+        subtitle,
+      });
+      return;
+    }
+
+    const yt = parseAllowedYouTubeLink(rawUrl);
+    if (yt) {
+      let title = 'Vídeo do YouTube';
+      let subtitle = 'YouTube · Tocando na escola';
+      try {
+        const canonical = `https://www.youtube.com/watch?v=${yt.videoId}`;
+        const oembed = new URL('https://www.youtube.com/oembed');
+        oembed.searchParams.set('url', canonical);
+        oembed.searchParams.set('format', 'json');
+        const r = await fetch(oembed.toString(), { signal: AbortSignal.timeout(4000) });
+        if (r.ok) {
+          const j = (await r.json()) as { title?: unknown; author_name?: unknown };
+          const cleanTitle = sanitizeText(j.title, 72);
+          const cleanAuthor = sanitizeText(j.author_name, 50);
+          if (cleanTitle) title = cleanTitle;
+          if (cleanAuthor) subtitle = `${cleanAuthor} · YouTube`;
+        }
+      } catch {
+        // Keep fallback label
+      }
+      res.json({
+        source: 'youtube',
+        mediaId: yt.videoId,
+        title,
+        subtitle,
+        artworkUrl: `https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`,
+      });
+      return;
+    }
+
+    res.status(400).json({
+      error: 'Link não suportado. Cole um link válido do Spotify ou do YouTube.',
+    });
+  });
+
   const httpServer = createServer(app);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1048576 });
 
@@ -251,6 +591,21 @@ async function startServer() {
     let lastSprayAt = 0;
     let lastAuthAt = 0;
     let lastBellAt = 0;
+    let playerAdminToken: string | null = null;
+
+    const issueAdminSessionToken = (): string => {
+      if (playerAdminToken && adminSessions.has(playerAdminToken)) {
+        return playerAdminToken;
+      }
+      const token = randomBytes(32).toString('hex');
+      playerAdminToken = token;
+      adminSessions.set(token, {
+        playerId,
+        roomId: room.id,
+        lastMusicReqAt: 0,
+      });
+      return token;
+    };
 
     const initialRole: RoleType =
       url.searchParams.get('role') === 'aluno' ? 'aluno' : 'apresentador';
@@ -622,7 +977,8 @@ async function startServer() {
           if (verifyAdminCode(text)) {
             // Never broadcast secret admin code to room chalkboard
             player.isAdmin = true;
-            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true }));
+            const adminToken = issueAdminSessionToken();
+            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true, adminToken }));
             broadcast(room, { type: 'player:update', player });
             return;
           }
@@ -638,7 +994,8 @@ async function startServer() {
           const code = String(msg.code ?? '');
           if (verifyAdminCode(code)) {
             player.isAdmin = true;
-            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true }));
+            const adminToken = issueAdminSessionToken();
+            ws.send(JSON.stringify({ type: 'admin:granted', isAdmin: true, adminToken }));
             broadcast(room, { type: 'player:update', player });
           } else {
             ws.send(JSON.stringify({ type: 'admin:denied' }));
@@ -696,6 +1053,19 @@ async function startServer() {
               const text = sanitizeText(msg.text, 120);
               room.adminWorld.chalkboardText = text || 'Horta Escolar 3D';
               broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              break;
+            }
+            case 'set_music': {
+              if (msg.music === null || msg.music === undefined) {
+                room.adminWorld.roomMusic = null;
+                broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+              } else {
+                const validated = sanitizeRoomMusicPayload(msg.music, player.name);
+                if (validated) {
+                  room.adminWorld.roomMusic = validated;
+                  broadcast(room, { type: 'admin:world', adminWorld: room.adminWorld });
+                }
+              }
               break;
             }
             case 'clear_spray': {
@@ -871,7 +1241,7 @@ async function startServer() {
 
         case 'spray:paint': {
           const now = Date.now();
-          if (now - lastSprayAt < 40) return;
+          if (now - lastSprayAt < 18) return;
           lastSprayAt = now;
           const x = clampNum(msg.x, -66, 22, 0);
           const y = clampNum(msg.y, 0.02, 12, 1);
@@ -880,6 +1250,13 @@ async function startServer() {
           const ny = clampNum(msg.ny, -1, 1, 0);
           const nz = clampNum(msg.nz, -1, 1, 1);
           const len = Math.hypot(nx, ny, nz) || 1;
+          const hasPrev =
+            typeof msg.px === 'number' &&
+            Number.isFinite(msg.px) &&
+            typeof msg.py === 'number' &&
+            Number.isFinite(msg.py) &&
+            typeof msg.pz === 'number' &&
+            Number.isFinite(msg.pz);
           const stroke: SprayStroke = {
             id: `sp_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
             x,
@@ -891,8 +1268,18 @@ async function startServer() {
             color: sanitizeColor(msg.color),
             size: clampNum(msg.size, 0.08, 0.65, 0.24),
           };
+          if (hasPrev) {
+            const px = clampNum(msg.px, -66, 22, x);
+            const py = clampNum(msg.py, 0.02, 12, y);
+            const pz = clampNum(msg.pz, -51, 63, z);
+            if (Math.hypot(x - px, y - py, z - pz) <= 5.0) {
+              stroke.px = px;
+              stroke.py = py;
+              stroke.pz = pz;
+            }
+          }
           room.sprayStrokes.push(stroke);
-          if (room.sprayStrokes.length > 350) room.sprayStrokes.shift();
+          if (room.sprayStrokes.length > 700) room.sprayStrokes.shift();
           broadcast(room, { type: 'spray:painted', stroke, byId: player.id }, playerId);
           break;
         }
@@ -905,6 +1292,24 @@ async function startServer() {
           const r2 = er * er;
           const before = room.sprayStrokes.length;
           room.sprayStrokes = room.sprayStrokes.filter((s) => {
+            if (
+              typeof s.px === 'number' &&
+              typeof s.py === 'number' &&
+              typeof s.pz === 'number'
+            ) {
+              const vx = s.x - s.px;
+              const vy = s.y - s.py;
+              const vz = s.z - s.pz;
+              const lenSq = vx * vx + vy * vy + vz * vz;
+              const t =
+                lenSq > 1e-6
+                  ? Math.max(0, Math.min(1, ((ex - s.px) * vx + (ey - s.py) * vy + (ez - s.pz) * vz) / lenSq))
+                  : 1;
+              const cx = s.px + vx * t - ex;
+              const cy = s.py + vy * t - ey;
+              const cz = s.pz + vz * t - ez;
+              return cx * cx + cy * cy + cz * cz > r2;
+            }
             const dx = s.x - ex;
             const dy = s.y - ey;
             const dz = s.z - ez;
@@ -957,23 +1362,44 @@ async function startServer() {
           }
           if (Array.isArray(msg.sprayStrokes) && room.sprayStrokes.length === 0) {
             room.sprayStrokes = (msg.sprayStrokes as Record<string, unknown>[])
-              .slice(-350)
+              .slice(-700)
               .map((s, idx) => {
                 const nx = clampNum(s?.nx, -1, 1, 0);
                 const ny = clampNum(s?.ny, -1, 1, 0);
                 const nz = clampNum(s?.nz, -1, 1, 1);
                 const len = Math.hypot(nx, ny, nz) || 1;
-                return {
+                const x = clampNum(s?.x, -66, 22, 0);
+                const y = clampNum(s?.y, 0.02, 12, 1);
+                const z = clampNum(s?.z, -51, 63, 0);
+                const item: SprayStroke = {
                   id: sanitizeText(s?.id, 40) || `sp_c_${idx}`,
-                  x: clampNum(s?.x, -66, 22, 0),
-                  y: clampNum(s?.y, 0.02, 12, 1),
-                  z: clampNum(s?.z, -51, 63, 0),
+                  x,
+                  y,
+                  z,
                   nx: nx / len,
                   ny: ny / len,
                   nz: nz / len,
                   color: sanitizeColor(s?.color),
                   size: clampNum(s?.size, 0.08, 0.65, 0.24),
                 };
+                if (
+                  typeof s?.px === 'number' &&
+                  Number.isFinite(s.px) &&
+                  typeof s?.py === 'number' &&
+                  Number.isFinite(s.py) &&
+                  typeof s?.pz === 'number' &&
+                  Number.isFinite(s.pz)
+                ) {
+                  const px = clampNum(s.px, -66, 22, x);
+                  const py = clampNum(s.py, 0.02, 12, y);
+                  const pz = clampNum(s.pz, -51, 63, z);
+                  if (Math.hypot(x - px, y - py, z - pz) <= 5.0) {
+                    item.px = px;
+                    item.py = py;
+                    item.pz = pz;
+                  }
+                }
+                return item;
               });
           }
           if (typeof msg.gardenHealth === 'number') {
@@ -1041,6 +1467,10 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      if (playerAdminToken) {
+        adminSessions.delete(playerAdminToken);
+        playerAdminToken = null;
+      }
       room.clients.delete(playerId);
       room.players.delete(playerId);
       room.lastActivity = Date.now();

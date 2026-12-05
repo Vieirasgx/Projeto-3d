@@ -1,21 +1,86 @@
-import { KickType, SoundTrackId } from './data';
+import { KickType } from './data';
+
+export interface AudioSettings {
+  muted: boolean;
+  /** Master volume multiplier (0 to 1). */
+  masterVolume: number;
+  /** Independent sound effects (SFX) volume multiplier (0 to 1). */
+  sfxVolume: number;
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  muted: false,
+  masterVolume: 0.85,
+  sfxVolume: 0.78,
+};
+
+const AUDIO_STORAGE_KEY = 'cultivando_audio_settings_v1';
+
+export function clampVolume(value: unknown, fallback: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, Math.round(n * 100) / 100));
+}
+
+export function sanitizeAudioSettings(raw?: Partial<AudioSettings> | null): AudioSettings {
+  return {
+    muted: typeof raw?.muted === 'boolean' ? raw.muted : DEFAULT_AUDIO_SETTINGS.muted,
+    masterVolume: clampVolume(raw?.masterVolume, DEFAULT_AUDIO_SETTINGS.masterVolume),
+    sfxVolume: clampVolume(raw?.sfxVolume, DEFAULT_AUDIO_SETTINGS.sfxVolume),
+  };
+}
+
+export function loadAudioSettings(): AudioSettings {
+  try {
+    const saved = localStorage.getItem(AUDIO_STORAGE_KEY);
+    if (!saved) return { ...DEFAULT_AUDIO_SETTINGS };
+    return sanitizeAudioSettings(JSON.parse(saved) as Partial<AudioSettings>);
+  } catch {
+    return { ...DEFAULT_AUDIO_SETTINGS };
+  }
+}
+
+export function saveAudioSettings(settings: AudioSettings): void {
+  try {
+    localStorage.setItem(AUDIO_STORAGE_KEY, JSON.stringify(sanitizeAudioSettings(settings)));
+  } catch {
+    // Ignore storage quota / privacy errors
+  }
+}
 
 /**
- * Procedural Web Audio synthesizer for ambient school soundtracks and rich SFX.
- * Zero external audio assets required.
+ * Placeholder interface reserved for a future external link-based music system.
+ * Procedural/AI-generated background music loops were intentionally removed;
+ * game sound effects remain completely independent.
+ */
+export interface FutureMusicPlayerHook {
+  url: string | null;
+  volume: number;
+}
+
+/**
+ * Independent Web Audio sound effects (SFX) engine for Cultivando o Futuro.
+ * Handles all interactive gameplay cues (doors, footsteps, gardening, football,
+ * spray, school bell, UI clicks, missions) with separate Master & SFX gains.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private settings: AudioSettings;
+  private lastFootstepAt = 0;
+  private footstepAlt = false;
 
-  private track: SoundTrackId = 'manha';
-  private muted = false;
-  private volume = 0.55;
-  private stepTimer: number | null = null;
-  private stepIndex = 0;
+  /** Reserved slot for future user-supplied link music integration (inactive). */
+  public readonly futureMusicSlot: FutureMusicPlayerHook = {
+    url: null,
+    volume: 0.5,
+  };
+
+  constructor() {
+    this.settings = loadAudioSettings();
+  }
 
   private ensureContext(): AudioContext | null {
     try {
@@ -26,18 +91,13 @@ export class SoundEngine {
       if (!this.ctx) {
         this.ctx = new AC();
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : this.volume;
+        this.masterGain.gain.value = this.settings.muted ? 0 : this.settings.masterVolume;
         this.masterGain.connect(this.ctx.destination);
 
-        this.musicGain = this.ctx.createGain();
-        this.musicGain.gain.value = 0.24;
-        this.musicGain.connect(this.masterGain);
-
         this.sfxGain = this.ctx.createGain();
-        this.sfxGain.gain.value = 0.52;
+        this.sfxGain.gain.value = this.settings.sfxVolume * 0.42;
         this.sfxGain.connect(this.masterGain);
 
-        // Pre-compute 1.2s white noise buffer for splash, spray & shaker SFX
         const sr = this.ctx.sampleRate;
         const buf = this.ctx.createBuffer(1, Math.floor(sr * 1.2), sr);
         const ch = buf.getChannelData(0);
@@ -47,7 +107,7 @@ export class SoundEngine {
         this.noiseBuffer = buf;
       }
       if (this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        void this.ctx.resume().catch(() => {});
       }
       return this.ctx;
     } catch {
@@ -55,64 +115,56 @@ export class SoundEngine {
     }
   }
 
+  private applyGains() {
+    if (!this.ctx || !this.masterGain || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.masterGain.gain.setTargetAtTime(
+      this.settings.muted ? 0 : this.settings.masterVolume,
+      now,
+      0.03
+    );
+    this.sfxGain.gain.setTargetAtTime(this.settings.sfxVolume * 0.42, now, 0.03);
+  }
+
   public unlock() {
     this.ensureContext();
-    if (this.track !== 'off' && !this.muted && this.stepTimer === null) {
-      this.startLoop();
-    }
+    this.applyGains();
   }
 
-  public setTrack(track: SoundTrackId) {
-    this.track = track;
-    this.stepIndex = 0;
-    this.stopLoop();
-    if (track !== 'off' && !this.muted) {
-      this.ensureContext();
-      this.startLoop();
-    }
+  public getSettings(): AudioSettings {
+    return { ...this.settings };
   }
 
-  public getTrack(): SoundTrackId {
-    return this.track;
+  public updateSettings(patch: Partial<AudioSettings>): AudioSettings {
+    this.settings = sanitizeAudioSettings({ ...this.settings, ...patch });
+    saveAudioSettings(this.settings);
+    this.applyGains();
+    return this.getSettings();
   }
 
   public setMuted(muted: boolean) {
-    this.muted = muted;
-    if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.04);
-    }
-    if (muted) {
-      this.stopLoop();
-    } else if (this.track !== 'off') {
-      this.ensureContext();
-      this.startLoop();
-    }
+    this.updateSettings({ muted });
   }
 
   public isMuted(): boolean {
-    return this.muted;
+    return this.settings.muted;
   }
 
-  private startLoop() {
-    this.stopLoop();
-    if (this.track === 'off' || this.muted) return;
-    const intervalMs = this.track === 'quadra' ? 280 : this.track === 'manha' ? 420 : 950;
-    this.stepTimer = window.setInterval(() => {
-      if (!this.ctx || this.ctx.state !== 'running' || this.muted) return;
-      this.tickMusic();
-    }, intervalMs);
+  public setMasterVolume(volume: number) {
+    this.updateSettings({ masterVolume: volume });
   }
 
-  private stopLoop() {
-    if (this.stepTimer !== null) {
-      clearInterval(this.stepTimer);
-      this.stepTimer = null;
-    }
+  public setSfxVolume(volume: number) {
+    this.updateSettings({ sfxVolume: volume });
+  }
+
+  private canPlaySfx(): boolean {
+    return !this.settings.muted && this.settings.masterVolume > 0.001 && this.settings.sfxVolume > 0.001;
   }
 
   private playTone(
     freq: number,
-    duration: number,
+    dur: number,
     type: OscillatorType,
     vol: number,
     dest: AudioNode,
@@ -125,327 +177,306 @@ export class SoundEngine {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (slideTo) {
-      osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + duration);
+    osc.frequency.setValueAtTime(Math.max(20, freq), t0);
+    if (slideTo && slideTo > 20) {
+      osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
     }
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.014, dur * 0.28));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g);
     g.connect(dest);
     osc.start(t0);
-    osc.stop(t0 + duration + 0.02);
+    osc.stop(t0 + dur + 0.03);
   }
 
-  private tickMusic() {
-    if (!this.musicGain) return;
-    const step = this.stepIndex++;
-
-    if (this.track === 'manha') {
-      // Warm acoustic marimba / kalimba pattern in Cmaj9 / Fmaj7
-      const chords = [
-        [261.63, 329.63, 392.0, 493.88, 587.33], // Cmaj9
-        [174.61, 220.0, 261.63, 329.63, 392.0], // Fmaj9
-        [220.0, 261.63, 329.63, 392.0, 493.88], // Am9
-        [196.0, 246.94, 293.66, 392.0, 440.0], // G6
-      ];
-      const bar = Math.floor(step / 8) % chords.length;
-      const noteIdx = [0, 2, 3, 4, 2, 3, 1, 4][step % 8];
-      const freq = chords[bar][noteIdx];
-      this.playTone(freq, 0.55, 'sine', 0.22, this.musicGain);
-      this.playTone(freq * 2, 0.22, 'triangle', 0.04, this.musicGain);
-      if (step % 8 === 0) {
-        this.playTone(chords[bar][0] * 0.5, 1.4, 'triangle', 0.16, this.musicGain);
-      }
-    } else if (this.track === 'quadra') {
-      // Upbeat friendly lo-fi groove
-      const bass = [130.81, 0, 130.81, 146.83, 164.81, 0, 196.0, 164.81];
-      const lead = [523.25, 0, 659.25, 587.33, 523.25, 783.99, 0, 659.25];
-      const i = step % 8;
-      if (bass[i] > 0) {
-        this.playTone(bass[i], 0.24, 'triangle', 0.25, this.musicGain);
-      }
-      if (lead[i] > 0 && (step % 16 < 12 || i % 2 === 0)) {
-        this.playTone(lead[i], 0.22, 'sine', 0.14, this.musicGain);
-      }
-      // Soft hi-hat pulse
-      if (step % 2 === 1 && this.noiseBuffer && this.ctx) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const hp = this.ctx.createBiquadFilter();
-        hp.type = 'highpass';
-        hp.frequency.value = 5500;
-        const g = this.ctx.createGain();
-        const t0 = this.ctx.currentTime;
-        g.gain.setValueAtTime(0.05, t0);
-        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.05);
-        src.connect(hp);
-        hp.connect(g);
-        g.connect(this.musicGain);
-        src.start(t0);
-        src.stop(t0 + 0.06);
-      }
-    } else if (this.track === 'natureza') {
-      // Calm garden pad & occasional gentle bird chirp
-      const notes = [293.66, 369.99, 440.0, 587.33, 659.25]; // D major pentatonic
-      if (step % 2 === 0) {
-        const f = notes[(step * 3) % notes.length];
-        this.playTone(f, 1.7, 'sine', 0.14, this.musicGain);
-      }
-      if (step % 5 === 2) {
-        const base = 1480 + (step % 3) * 180;
-        this.playTone(base, 0.08, 'sine', 0.06, this.musicGain, 0, base * 1.28);
-        this.playTone(base * 1.15, 0.09, 'sine', 0.05, this.musicGain, 0.11, base * 1.42);
-      }
-    }
+  private playNoise(dur: number, vol: number, freq: number, q = 1.2, delay = 0) {
+    const ctx = this.ctx;
+    if (!ctx || !this.noiseBuffer || !this.sfxGain) return;
+    const t0 = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(freq, t0);
+    flt.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.03, dur * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(flt);
+    flt.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t0);
+    src.stop(t0 + dur + 0.03);
   }
 
-  // ---- Rich Sound Effects ----
-  public playDoor() {
+  // ---- Independent Gameplay & UI Sound Effects ----
+
+  public playUiClick() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(170, 0.09, 'triangle', 0.22, this.sfxGain, 0, 110);
-    this.playTone(320, 0.05, 'sine', 0.12, this.sfxGain, 0.04, 240);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(540, 0.048, 'triangle', 0.14, this.sfxGain, 0, 740);
+  }
+
+  public playFootstep(sprinting = false) {
+    if (!this.canPlaySfx()) return;
+    const now = performance.now();
+    const minInterval = sprinting ? 265 : 400;
+    if (now - this.lastFootstepAt < minInterval) return;
+    this.lastFootstepAt = now;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || !this.sfxGain) return;
+    this.footstepAlt = !this.footstepAlt;
+    const baseFreq = this.footstepAlt ? 96 : 84;
+    const vol = sprinting ? 0.075 : 0.048;
+    this.playTone(baseFreq, 0.045, 'sine', vol, this.sfxGain, 0, 48);
+    this.playNoise(0.04, vol * 0.65, this.footstepAlt ? 1150 : 980, 1.4);
+  }
+
+  public playDoor(opening: boolean) {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(
+      opening ? 210 : 280,
+      0.18,
+      'triangle',
+      0.26,
+      this.sfxGain,
+      0,
+      opening ? 330 : 175
+    );
+    this.playNoise(0.12, 0.09, opening ? 620 : 480, 1.8, 0.02);
   }
 
   public playLocked() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(145, 0.06, 'square', 0.09, this.sfxGain, 0);
-    this.playTone(120, 0.07, 'square', 0.08, this.sfxGain, 0.07);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(150, 0.06, 'square', 0.14, this.sfxGain, 0, 110);
+    this.playTone(135, 0.07, 'square', 0.12, this.sfxGain, 0.08, 95);
   }
 
-  public playKick(kind: KickType = 'forte') {
+  public playKick(kickType: KickType = 'forte') {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    if (kind === 'fraco') {
-      this.playTone(195, 0.085, 'sine', 0.22, this.sfxGain, 0, 78);
-      return;
+    if (!ctx || !this.sfxGain) return;
+    if (kickType === 'fraco') {
+      this.playTone(135, 0.09, 'sine', 0.24, this.sfxGain, 0, 62);
+      this.playNoise(0.04, 0.08, 360, 1.0);
+    } else if (kickType === 'cavadinha') {
+      this.playTone(195, 0.12, 'triangle', 0.28, this.sfxGain, 0, 310);
+      this.playTone(125, 0.09, 'sine', 0.22, this.sfxGain, 0, 68);
+      this.playNoise(0.06, 0.1, 680, 1.2, 0.01);
+    } else {
+      this.playTone(165, 0.14, 'sine', 0.42, this.sfxGain, 0, 48);
+      this.playNoise(0.06, 0.16, 460, 0.9);
     }
-    if (kind === 'cavadinha') {
-      this.playTone(145, 0.09, 'sine', 0.24, this.sfxGain, 0, 88);
-      this.playTone(255, 0.14, 'triangle', 0.19, this.sfxGain, 0.015, 480);
-      return;
-    }
-    this.playTone(150, 0.15, 'sine', 0.44, this.sfxGain, 0, 44);
-    this.playTone(230, 0.08, 'triangle', 0.18, this.sfxGain, 0, 92);
   }
 
   public playSparkCharge() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(320, 0.28, 'triangle', 0.16, this.sfxGain, 0, 880);
-    this.playTone(640, 0.22, 'sine', 0.12, this.sfxGain, 0.06, 1320);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(220, 0.26, 'sawtooth', 0.08, this.sfxGain, 0, 880);
+    this.playTone(440, 0.24, 'triangle', 0.12, this.sfxGain, 0.04, 1320);
+    this.playNoise(0.22, 0.12, 2600, 1.6, 0.02);
   }
 
   public playPowerKick() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(135, 0.24, 'sine', 0.52, this.sfxGain, 0, 38);
-    this.playTone(260, 0.14, 'triangle', 0.28, this.sfxGain, 0, 90);
-    if (this.noiseBuffer) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const lp = ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.value = 1800;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.32, ctx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
-      src.connect(lp);
-      lp.connect(g);
-      g.connect(this.sfxGain);
-      src.start(ctx.currentTime);
-      src.stop(ctx.currentTime + 0.19);
-    }
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(185, 0.28, 'sine', 0.65, this.sfxGain, 0, 36);
+    this.playTone(92, 0.22, 'triangle', 0.42, this.sfxGain, 0, 30);
+    this.playNoise(0.16, 0.34, 620, 0.7);
+    this.playNoise(0.1, 0.22, 2100, 1.1, 0.02);
+    this.playTone(660, 0.18, 'triangle', 0.12, this.sfxGain, 0.02, 180);
   }
 
   public playGoalFanfare() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
-      this.playTone(f, 0.35, 'triangle', 0.22, this.sfxGain!, idx * 0.08);
+    if (!ctx || !this.sfxGain) return;
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    notes.forEach((n, idx) => {
+      this.playTone(n, 0.32, 'triangle', 0.32, this.sfxGain!, idx * 0.075);
+      this.playTone(n * 0.5, 0.34, 'sine', 0.16, this.sfxGain!, idx * 0.075);
     });
+    this.playNoise(0.95, 0.24, 920, 0.55, 0.12);
+    this.playNoise(0.75, 0.14, 1800, 0.7, 0.22);
   }
 
   public playTeamGoal() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [440, 554.37, 659.25].forEach((f, idx) => {
-      this.playTone(f, 0.26, 'sine', 0.16, this.sfxGain!, idx * 0.07);
+    if (!ctx || !this.sfxGain) return;
+    const notes = [392.0, 493.88, 587.33, 783.99];
+    notes.forEach((n, idx) => {
+      this.playTone(n, 0.26, 'triangle', 0.26, this.sfxGain!, idx * 0.085);
+      this.playTone(n * 0.5, 0.28, 'sine', 0.12, this.sfxGain!, idx * 0.085);
     });
+    this.playNoise(0.7, 0.18, 980, 0.65, 0.14);
   }
 
   public playOwnGoal() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [349.23, 311.13, 277.18, 220].forEach((f, idx) => {
-      this.playTone(f, 0.24, 'sawtooth', 0.11, this.sfxGain!, idx * 0.13, f * 0.92);
+    if (!ctx || !this.sfxGain) return;
+    const notes = [349.23, 329.63, 311.13, 277.18];
+    notes.forEach((n, idx) => {
+      const dur = idx === 3 ? 0.55 : 0.22;
+      this.playTone(
+        n,
+        dur,
+        'sawtooth',
+        0.16,
+        this.sfxGain!,
+        idx * 0.21,
+        idx === 3 ? 233.08 : undefined
+      );
+      this.playTone(n * 0.5, dur, 'triangle', 0.16, this.sfxGain!, idx * 0.21);
     });
+    this.playNoise(0.5, 0.08, 420, 0.9, 0.28);
   }
 
   public playWater() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    if (this.noiseBuffer) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1400, ctx.currentTime);
-      bp.frequency.linearRampToValueAtTime(2600, ctx.currentTime + 0.35);
-      bp.Q.value = 1.6;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.001, ctx.currentTime);
-      g.gain.linearRampToValueAtTime(0.24, ctx.currentTime + 0.05);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.42);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(this.sfxGain);
-      src.start(ctx.currentTime);
-      src.stop(ctx.currentTime + 0.45);
-    }
-    this.playTone(587.33, 0.25, 'sine', 0.14, this.sfxGain, 0.06);
+    if (!ctx || !this.sfxGain) return;
+    this.playNoise(0.55, 0.2, 1650, 0.8);
+    this.playTone(520, 0.08, 'sine', 0.09, this.sfxGain, 0.08, 680);
+    this.playTone(620, 0.08, 'sine', 0.09, this.sfxGain, 0.2, 790);
   }
 
   public playCompost() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(329.63, 0.18, 'triangle', 0.2, this.sfxGain, 0);
-    this.playTone(440, 0.2, 'triangle', 0.2, this.sfxGain, 0.09);
-    this.playTone(554.37, 0.28, 'sine', 0.18, this.sfxGain, 0.18);
+    if (!ctx || !this.sfxGain) return;
+    this.playNoise(0.32, 0.22, 420, 1.0);
+    this.playTone(190, 0.15, 'triangle', 0.18, this.sfxGain, 0.04, 130);
+    this.playTone(440, 0.14, 'sine', 0.12, this.sfxGain, 0.16, 554.37);
   }
 
   public playSpray() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted || !this.noiseBuffer) return;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.value = 3400;
-    bp.Q.value = 1.1;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.14, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.09);
-    src.connect(bp);
-    bp.connect(g);
-    g.connect(this.sfxGain);
-    src.start(ctx.currentTime);
-    src.stop(ctx.currentTime + 0.1);
+    if (!ctx || !this.sfxGain) return;
+    this.playNoise(0.085, 0.11, 3400, 1.5);
   }
 
   public playShutter() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(1200, 0.04, 'triangle', 0.2, this.sfxGain, 0, 420);
-    this.playTone(880, 0.05, 'triangle', 0.18, this.sfxGain, 0.05, 320);
+    if (!ctx || !this.sfxGain) return;
+    this.playNoise(0.045, 0.26, 2600, 1.2, 0);
+    this.playNoise(0.055, 0.22, 1800, 1.2, 0.06);
+    this.playTone(920, 0.04, 'triangle', 0.1, this.sfxGain, 0.01, 460);
   }
 
   public playMissionComplete() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [440, 554.37, 659.25, 880].forEach((f, i) => {
-      this.playTone(f, 0.28, 'sine', 0.22, this.sfxGain!, i * 0.07);
+    if (!ctx || !this.sfxGain) return;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((n, i) => {
+      this.playTone(n, 0.28, 'sine', 0.22, this.sfxGain!, i * 0.07);
     });
   }
 
   public playAdminUnlock() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [392, 493.88, 587.33, 783.99, 987.77, 1174.66].forEach((f, i) => {
-      this.playTone(f, 0.38, 'triangle', 0.22, this.sfxGain!, i * 0.065);
+    if (!ctx || !this.sfxGain) return;
+    [440, 554.37, 659.25, 880, 1108.73].forEach((n, i) => {
+      this.playTone(n, 0.24, 'triangle', 0.22, this.sfxGain!, i * 0.055);
     });
   }
 
   public playChime() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(587.33, 0.2, 'sine', 0.15, this.sfxGain, 0);
-    this.playTone(783.99, 0.26, 'sine', 0.14, this.sfxGain, 0.07);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(659.25, 0.18, 'sine', 0.18, this.sfxGain, 0);
+    this.playTone(987.77, 0.22, 'sine', 0.14, this.sfxGain, 0.07);
   }
 
   public playSchoolBell() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [0, 0.16, 0.32].forEach((delay) => {
-      this.playTone(987.77, 0.45, 'triangle', 0.22, this.sfxGain!, delay);
-      this.playTone(1479.98, 0.38, 'sine', 0.14, this.sfxGain!, delay);
-      this.playTone(2217.46, 0.22, 'sine', 0.06, this.sfxGain!, delay);
-    });
+    if (!ctx || !this.sfxGain) return;
+    for (let i = 0; i < 6; i++) {
+      this.playTone(1046.5, 0.36, 'sine', 0.22, this.sfxGain, i * 0.11);
+      this.playTone(2093, 0.22, 'triangle', 0.1, this.sfxGain, i * 0.11);
+      this.playTone(1568, 0.25, 'sine', 0.08, this.sfxGain, i * 0.11 + 0.02);
+    }
   }
 
   public playJump() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(210, 0.12, 'sine', 0.14, this.sfxGain, 0, 390);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(240, 0.14, 'sine', 0.18, this.sfxGain, 0, 520);
   }
 
   public playWhistle() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(2680, 0.22, 'sine', 0.14, this.sfxGain, 0, 2820);
-    this.playTone(2760, 0.18, 'triangle', 0.06, this.sfxGain, 0.04, 2650);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(2480, 0.18, 'sine', 0.2, this.sfxGain, 0, 2620);
+    this.playTone(2540, 0.16, 'triangle', 0.08, this.sfxGain, 0.03, 2400);
+    this.playTone(2580, 0.24, 'sine', 0.22, this.sfxGain, 0.22, 2450);
   }
 
   public playSeedCollect() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    [659.25, 880, 1174.66].forEach((f, i) => {
-      this.playTone(f, 0.22, 'triangle', 0.18, this.sfxGain!, i * 0.055);
+    if (!ctx || !this.sfxGain) return;
+    [587.33, 880, 1174.66, 1567.98].forEach((n, i) => {
+      this.playTone(n, 0.22, 'sine', 0.2, this.sfxGain!, i * 0.055);
     });
   }
 
   public playStarVote() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(587.33, 0.18, 'sine', 0.16, this.sfxGain, 0);
-    this.playTone(880, 0.26, 'sine', 0.16, this.sfxGain, 0.06);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(783.99, 0.14, 'triangle', 0.2, this.sfxGain, 0);
+    this.playTone(1046.5, 0.22, 'sine', 0.2, this.sfxGain, 0.06);
   }
 
   public playSit() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    this.playTone(220, 0.08, 'triangle', 0.12, this.sfxGain, 0, 170);
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(220, 0.1, 'triangle', 0.14, this.sfxGain, 0, 160);
   }
 
-  public playGoalkeeperSave(epic = false) {
+  public playGoalkeeperSave(miracle = false) {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain || this.muted) return;
-    // Punchy leather glove thump + deflection snap
-    this.playTone(155, 0.13, 'triangle', epic ? 0.38 : 0.24, this.sfxGain, 0, 72);
-    if (this.noiseBuffer) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = epic ? 2400 : 1800;
-      bp.Q.value = 1.2;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(epic ? 0.28 : 0.14, ctx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.12);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(this.sfxGain);
-      src.start(ctx.currentTime);
-      src.stop(ctx.currentTime + 0.13);
-    }
-    if (epic) {
-      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, idx) => {
-        this.playTone(f, 0.32, 'triangle', 0.2, this.sfxGain!, 0.04 + idx * 0.055);
-      });
-    } else {
-      this.playTone(587.33, 0.18, 'sine', 0.17, this.sfxGain, 0.04, 880);
-      this.playTone(880, 0.22, 'triangle', 0.14, this.sfxGain, 0.11);
-    }
+    if (!ctx || !this.sfxGain) return;
+    this.playTone(150, 0.18, 'sine', 0.52, this.sfxGain, 0, 44);
+    this.playNoise(0.11, 0.36, 980, 0.85, 0);
+    this.playNoise(0.08, 0.22, 2400, 1.2, 0.015);
+    const notes = miracle
+      ? [392.0, 523.25, 659.25, 783.99, 1046.5]
+      : [392.0, 523.25, 659.25, 783.99];
+    notes.forEach((n, i) => {
+      this.playTone(n, 0.28, 'triangle', miracle ? 0.24 : 0.19, this.sfxGain!, 0.06 + i * 0.055);
+      this.playTone(n * 0.5, 0.3, 'sine', 0.1, this.sfxGain!, 0.06 + i * 0.055);
+    });
+    this.playNoise(miracle ? 0.72 : 0.45, miracle ? 0.2 : 0.13, 1280, 0.65, 0.14);
   }
 
   public dispose() {
-    this.stopLoop();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.masterGain = null;
+    this.sfxGain = null;
+    this.noiseBuffer = null;
   }
 }

@@ -52,7 +52,6 @@ export type FootballTeam = 'verde' | 'amarelo';
 export type FootballPosition = 'goleiro' | 'zagueiro' | 'meia' | 'atacante';
 export type KickType = 'fraco' | 'forte' | 'cavadinha';
 export type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
-export type SoundTrackId = 'manha' | 'quadra' | 'natureza' | 'off';
 export type MissionId = 'horta' | 'arte' | 'futebol' | 'escola';
 export type QualityMode = 'auto' | 'leve' | 'alto';
 export type GoalCelebrationType = 'supremo' | 'normal' | 'equipe' | 'contra';
@@ -91,6 +90,21 @@ export type AdminTestId =
   | 'collect_all_seeds'
   | 'grant_spray';
 
+export type RoomMusicSource = 'spotify' | 'youtube' | 'audio';
+
+export interface RoomMusicState {
+  id: string;
+  source: RoomMusicSource;
+  title: string;
+  subtitle: string;
+  embedType?: SpotifyEmbedType;
+  mediaId?: string;
+  audioUrl?: string;
+  artworkUrl?: string;
+  setBy: string;
+  setAt: number;
+}
+
 export interface AdminWorldState {
   skyPreset: SkyPreset;
   rain: boolean;
@@ -99,6 +113,7 @@ export interface AdminWorldState {
   chalkboardText: string;
   announcement: string;
   announcementAt: number;
+  roomMusic?: RoomMusicState | null;
 }
 
 export interface ExhibitionProject {
@@ -122,6 +137,7 @@ export interface MultiplayerPlayer {
   id: string;
   name: string;
   color: string;
+  skinColor?: string;
   gender: AvatarGender;
   role: RoleMode;
   isAdmin?: boolean;
@@ -161,6 +177,9 @@ export interface SprayStroke {
   x: number;
   y: number;
   z: number;
+  px?: number;
+  py?: number;
+  pz?: number;
   nx: number;
   ny: number;
   nz: number;
@@ -180,14 +199,33 @@ export const SPRAY_COLORS = [
 ];
 
 export const AVATAR_COLORS = [
-  '#e07a1f',
-  '#2f6fa8',
+  '#181a1f',
+  '#f4efe4',
+  '#2d6a4f',
   '#3f7a2a',
-  '#c0392b',
-  '#8e44ad',
+  '#2f6fa8',
+  '#38bdf8',
   '#d4a017',
-  '#16a085',
-  '#e84393',
+  '#e07a1f',
+  '#c0392b',
+  '#7c3aed',
+  '#db2777',
+];
+
+export interface SkinToneOption {
+  hex: string;
+  label: string;
+}
+
+export const DEFAULT_SKIN_COLOR = '#edb88d';
+
+export const AVATAR_SKIN_TONES: SkinToneOption[] = [
+  { hex: '#f7dac3', label: 'Claro' },
+  { hex: '#edb88d', label: 'Pêssego' },
+  { hex: '#d89b6a', label: 'Dourado' },
+  { hex: '#b67848', label: 'Bronzeado' },
+  { hex: '#8b5630', label: 'Castanho' },
+  { hex: '#5c361e', label: 'Escuro' },
 ];
 
 export const QUICK_GESTURES: { pose: AvatarPose; label: string; bubble: string }[] = [
@@ -204,17 +242,536 @@ export const FOOTBALL_POSITIONS: {
   label: string;
   description: string;
 }[] = [
-  { id: 'goleiro', label: 'Goleiro', description: 'Defende o gol com alcance maior e saída rápida' },
-  { id: 'zagueiro', label: 'Zagueiro', description: 'Protege a defesa com desarme e passe longo' },
-  { id: 'meia', label: 'Meia', description: 'Distribui jogadas e conduz a bola no meio' },
-  { id: 'atacante', label: 'Atacante', description: 'Chute mais forte e foco em marcar gols' },
+  { id: 'goleiro', label: 'Goleiro', description: 'Defende o gol com alcance maior e saída rápida.' },
+  { id: 'zagueiro', label: 'Zagueiro', description: 'Protege a defesa com desarme e passe longo.' },
+  { id: 'meia', label: 'Meia', description: 'Distribui jogadas e conduz a bola no meio de campo.' },
+  { id: 'atacante', label: 'Atacante', description: 'Chute mais forte e foco em marcar gols.' },
 ];
 
-export const SOUNDTRACKS: { id: SoundTrackId; label: string; description: string }[] = [
-  { id: 'manha', label: 'Manhã na Escola', description: 'Marimba leve e violão suave' },
-  { id: 'quadra', label: 'Energia na Quadra', description: 'Batida lo-fi alegre e rítmica' },
-  { id: 'natureza', label: 'Natureza & Horta', description: 'Brisa calma e sons da manhã' },
-  { id: 'off', label: 'Sem trilha', description: 'Apenas efeitos sonoros' },
+/**
+ * Localização central dedicada do Espaço PROERD (no pátio escolar, com fácil acesso
+ * a partir da entrada das salas, da horta principal e do portão).
+ */
+export const PROERD_AREA_POS = { x: -10.5, z: 21.5 } as const;
+
+export type SpotifyCategory = 'mpb' | 'rock' | 'sertanejo' | 'virais';
+export type SpotifyEmbedType = 'playlist' | 'artist' | 'track' | 'album';
+
+export interface SpotifyStation {
+  id: string;
+  label: string;
+  subtitle: string;
+  category: SpotifyCategory;
+  embedType: SpotifyEmbedType;
+  spotifyId: string;
+  tag?: string;
+}
+
+export const SPOTIFY_CATEGORIES: { id: SpotifyCategory; label: string }[] = [
+  { id: 'mpb', label: 'MPB' },
+  { id: 'rock', label: 'Rock' },
+  { id: 'sertanejo', label: 'Sertanejo' },
+  { id: 'virais', label: 'Virais BR' },
+];
+
+// Todos os IDs verificados ao vivo via Spotify oEmbed oficial
+export const SPOTIFY_STATIONS: SpotifyStation[] = [
+  // ---- MPB (Ênfase) ----
+  {
+    id: 'mpb-melhor',
+    label: 'O Melhor da MPB',
+    subtitle: 'Playlist oficial Spotify · Clássicos e sucessos',
+    category: 'mpb',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX9FSYmdU9mbT',
+    tag: 'Oficial',
+  },
+  {
+    id: 'mpb-caetano',
+    label: 'Caetano Veloso',
+    subtitle: 'Top músicas · Clássicos atemporais da MPB',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '7HGNYPmbDrMkylWqeFCOIQ',
+    tag: 'Clássico',
+  },
+  {
+    id: 'mpb-gil',
+    label: 'Gilberto Gil',
+    subtitle: 'Top músicas · MPB, Tropicália e violão',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '7oEkUINVIj1Nr3Wnj8tzqr',
+    tag: 'Clássico',
+  },
+  {
+    id: 'mpb-seujorge',
+    label: 'Seu Jorge',
+    subtitle: 'Top músicas · MPB, samba-rock e hits',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '0i1s9WcIu0PrUvHzALgofo',
+    tag: 'Viral',
+  },
+  {
+    id: 'mpb-anavitoria',
+    label: 'ANAVITÓRIA',
+    subtitle: 'Top músicas · Nova MPB acústica e pop',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '1sPg5EHuQXTMElpZ4iUgXe',
+    tag: 'Nova MPB',
+  },
+  {
+    id: 'mpb-lagum',
+    label: 'Lagum',
+    subtitle: 'Top músicas · Nova MPB e groove leve',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '5D56dZmhE9DgT01XixdHiD',
+    tag: 'Nova MPB',
+  },
+  {
+    id: 'mpb-loshermanos',
+    label: 'Los Hermanos',
+    subtitle: 'Top músicas · MPB e indie brasileiro',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '7Brxri4l1ATShikyHXsEr6',
+    tag: 'MPB Indie',
+  },
+  {
+    id: 'mpb-joaogilberto',
+    label: 'João Gilberto',
+    subtitle: 'Top músicas · Bossa Nova clássica',
+    category: 'mpb',
+    embedType: 'artist',
+    spotifyId: '77ZUbcdoU5KCPHNUl8bgQy',
+    tag: 'Bossa Nova',
+  },
+
+  // ---- Rock Nacional & Internacional (Ênfase) ----
+  {
+    id: 'rock-legiao',
+    label: 'Legião Urbana',
+    subtitle: 'Top músicas · Hinos do Rock Nacional',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '6tw6EpC9RgmSRZiZg0n22t',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-cbjr',
+    label: 'Charlie Brown Jr.',
+    subtitle: 'Top músicas · Rock Brasil viral na escola',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '1on7ZQ2pvgeQF4vmIA09x5',
+    tag: 'Viral BR',
+  },
+  {
+    id: 'rock-skank',
+    label: 'Skank',
+    subtitle: 'Top músicas · Pop Rock brasileiro',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '4C4kpaAdp6aKSkguw40SsU',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-capital',
+    label: 'Capital Inicial',
+    subtitle: 'Top músicas · Clássicos do Rock Brasil',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '4Z0yuwHVJBROVZqFpTIr0d',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-pitty',
+    label: 'Pitty',
+    subtitle: 'Top músicas · Rock Nacional marcante',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '2dmQ0vMD3THLMcz7DsvfaT',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-nxzero',
+    label: 'NX Zero',
+    subtitle: 'Top músicas · Rock Brasil anos 2000',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '1A3dFCPF68vh5lyxzBqLUH',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-cpm22',
+    label: 'CPM 22',
+    subtitle: 'Top músicas · Punk & Rock Nacional',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '2Jw4Lrfjnyv2QsDoBgnrAP',
+    tag: 'Nacional',
+  },
+  {
+    id: 'rock-classics',
+    label: 'Rock Classics',
+    subtitle: 'Playlist oficial Spotify · Maiores lendas',
+    category: 'rock',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DWXRqgorJj26U',
+    tag: 'Oficial',
+  },
+  {
+    id: 'rock-90s',
+    label: '90s Rock Anthems',
+    subtitle: 'Playlist oficial Spotify · Hinos dos anos 90',
+    category: 'rock',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX1rVvRgjX59F',
+    tag: 'Oficial',
+  },
+  {
+    id: 'rock-00s',
+    label: '00s Rock Anthems',
+    subtitle: 'Playlist oficial Spotify · Hinos dos anos 2000',
+    category: 'rock',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX3oM43CtKnRV',
+    tag: 'Oficial',
+  },
+  {
+    id: 'rock-linkinpark',
+    label: 'Linkin Park',
+    subtitle: 'Top músicas · Rock internacional viral',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '6XyY86QOPPrYVGvF9ch6wz',
+    tag: 'Inter',
+  },
+  {
+    id: 'rock-queen',
+    label: 'Queen',
+    subtitle: 'Top músicas · Clássicos mundiais',
+    category: 'rock',
+    embedType: 'artist',
+    spotifyId: '1dfeR4HaWDbWqFHLkxsg1d',
+    tag: 'Inter',
+  },
+
+  // ---- Sertanejo (Universitário & Raiz — Ênfase) ----
+  {
+    id: 'sert-esquenta',
+    label: 'Esquenta Sertanejo',
+    subtitle: 'Playlist oficial Spotify · Hits do momento',
+    category: 'sertanejo',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DXdSjVZQzv2tl',
+    tag: 'Oficial',
+  },
+  {
+    id: 'sert-marilia',
+    label: 'Marília Mendonça',
+    subtitle: 'Top músicas · Maiores sucessos do Brasil',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '1yR65psqiazQpeM79CcGh8',
+    tag: 'Clássico',
+  },
+  {
+    id: 'sert-henrique',
+    label: 'Henrique & Juliano',
+    subtitle: 'Top músicas · Sertanejo em alta no Spotify',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '3p7PcrEHaaKLJnPUGOtRlT',
+    tag: 'Top BR',
+  },
+  {
+    id: 'sert-jorgemateus',
+    label: 'Jorge & Mateus',
+    subtitle: 'Top músicas · Sertanejo universitário',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '1elUiq4X7pxej6FRlrEzjM',
+    tag: 'Top BR',
+  },
+  {
+    id: 'sert-zeneto',
+    label: 'Zé Neto & Cristiano',
+    subtitle: 'Top músicas · Sucessos para cantar junto',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '487N2T9nIPEHrlTZLL3SQs',
+    tag: 'Universitário',
+  },
+  {
+    id: 'sert-gusttavo',
+    label: 'Gusttavo Lima',
+    subtitle: 'Top músicas · Hits e boteco',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '7MiDcPa6UiV3In7lIM71IN',
+    tag: 'Universitário',
+  },
+  {
+    id: 'sert-luan',
+    label: 'Luan Santana',
+    subtitle: 'Top músicas · Sertanejo pop e romântico',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '3qvcCP2J0fWi0m0uQDUf6r',
+    tag: 'Romântico',
+  },
+  {
+    id: 'sert-chitaozinho',
+    label: 'Chitãozinho & Xororó',
+    subtitle: 'Top músicas · Modão e sertanejo raiz',
+    category: 'sertanejo',
+    embedType: 'artist',
+    spotifyId: '7gfkYbxpguEc9bm6m8TpAr',
+    tag: 'Modão Raiz',
+  },
+
+  // ---- Virais Brasil & Mundo ----
+  {
+    id: 'vir-top50br',
+    label: 'Top 50 - Brasil',
+    subtitle: 'Parada oficial · As 50 mais tocadas hoje',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZEVXbMXbN3EUUhlg',
+    tag: 'Top 50',
+  },
+  {
+    id: 'vir-topbrasil',
+    label: 'Top Brasil',
+    subtitle: 'Playlist oficial · Principais hits do país',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX0FOF1IUWK1W',
+    tag: 'Oficial',
+  },
+  {
+    id: 'vir-popbrasil',
+    label: 'Pop Brasil',
+    subtitle: 'Playlist oficial · Pop nacional viral',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DWVLcZxJO5zyf',
+    tag: 'Pop BR',
+  },
+  {
+    id: 'vir-sextou',
+    label: 'Sextou',
+    subtitle: 'Playlist oficial · Energia e animação BR',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX8mBRYewE6or',
+    tag: 'Animada',
+  },
+  {
+    id: 'vir-popleve',
+    label: 'Pop Leve',
+    subtitle: 'Playlist oficial · Acústico e bom astral',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DX8mWv7JDZ0Ht',
+    tag: 'Leve',
+  },
+  {
+    id: 'vir-todaystop',
+    label: "Today's Top Hits",
+    subtitle: 'Playlist oficial · Maiores virais globais',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZF1DXcBWIGoYBM5M',
+    tag: 'Global',
+  },
+  {
+    id: 'vir-top50global',
+    label: 'Top 50 - Global',
+    subtitle: 'Parada oficial · Mais tocadas no mundo',
+    category: 'virais',
+    embedType: 'playlist',
+    spotifyId: '37i9dQZEVXbMDoHDwVN2tF',
+    tag: 'Global',
+  },
+  {
+    id: 'vir-robertocarlos',
+    label: 'Roberto Carlos',
+    subtitle: 'Top músicas · Clássicos brasileiros',
+    category: 'virais',
+    embedType: 'artist',
+    spotifyId: '7fAKtXSdNInWAIf0jVUz65',
+    tag: 'Clássico',
+  },
+];
+
+export function parseSpotifyUrl(
+  raw: string
+): { embedType: SpotifyEmbedType; spotifyId: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Support Spotify URIs: spotify:track:22chars
+  const uriMatch = /^spotify:(track|playlist|album|artist):([a-zA-Z0-9]{22})$/.exec(trimmed);
+  if (uriMatch) {
+    return {
+      embedType: uriMatch[1] as SpotifyEmbedType,
+      spotifyId: uriMatch[2],
+    };
+  }
+
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    if (parsed.hostname !== 'open.spotify.com' && parsed.hostname !== 'play.spotify.com') {
+      return null;
+    }
+    const pathMatch =
+      /^\/(?:embed\/)?(?:intl-[a-z-]+\/)?(track|playlist|album|artist)\/([a-zA-Z0-9]{22})(?:\/|$)/.exec(
+        parsed.pathname
+      );
+    if (!pathMatch) return null;
+    return {
+      embedType: pathMatch[1] as SpotifyEmbedType,
+      spotifyId: pathMatch[2],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseYouTubeUrl(raw: string): { videoId: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withProto);
+    const host = parsed.hostname.toLowerCase();
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    } else if (
+      host === 'youtube.com' ||
+      host === 'www.youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'www.youtube-nocookie.com'
+    ) {
+      if (parsed.pathname === '/watch') {
+        candidate = parsed.searchParams.get('v') || '';
+      } else {
+        const m = /^\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(parsed.pathname);
+        if (m) candidate = m[1];
+      }
+    } else {
+      return null;
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? { videoId: candidate } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isTrustedPreviewAudioUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    return u.hostname === 'audio-ssl.itunes.apple.com' || /^audio-ssl\.itunes\.apple\.com$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function isTrustedArtworkUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:') return false;
+    return /^is\d+-ssl\.mzstatic\.com$/i.test(u.hostname) || u.hostname === 'i.ytimg.com';
+  } catch {
+    return false;
+  }
+}
+
+export const PROERD_STEPS: { letter: string; title: string; detail: string }[] = [
+  {
+    letter: 'D',
+    title: 'Definir',
+    detail: 'Identifique qual é o problema, o risco ou a pressão que você está enfrentando.',
+  },
+  {
+    letter: 'A',
+    title: 'Analisar',
+    detail: 'Pense nas opções possíveis e nas consequências para sua saúde, família e futuro.',
+  },
+  {
+    letter: 'A',
+    title: 'Atuar',
+    detail: 'Escolha a atitude segura e firme: diga NÃO com confiança e afaste-se do risco.',
+  },
+  {
+    letter: 'A',
+    title: 'Avaliar',
+    detail: 'Reflita sobre sua decisão e valorize o bem que ela trouxe para você e seus amigos.',
+  },
+];
+
+export interface ProerdTheme {
+  id: string;
+  title: string;
+  message: string;
+}
+
+export const PROERD_THEMES: ProerdTheme[] = [
+  {
+    id: 'prevencao',
+    title: 'Prevenção às drogas',
+    message:
+      'Cigarro eletrônico (vape), álcool e outras drogas prejudicam a memória, o pulmão, o sono e o desempenho nos estudos e nos esportes. Cuidar do seu corpo é investir no seu futuro.',
+  },
+  {
+    id: 'escolhas',
+    title: 'Escolhas responsáveis',
+    message:
+      'Antes de agir, pare por alguns segundos e pense nas consequências. Uma decisão consciente hoje protege seus planos, sua saúde e sua tranquilidade amanhã.',
+  },
+  {
+    id: 'pressao',
+    title: 'Pressão de grupo',
+    message:
+      'Dizer "não, obrigado" com calma e firmeza é sinal de maturidade, nunca de fraqueza. Se insistirem, mude de assunto, saia de perto e procure alguém de confiança.',
+  },
+  {
+    id: 'respeito',
+    title: 'Respeito e cidadania',
+    message:
+      'A escola fica melhor quando todos cuidam do espaço coletivo, ouvem com empatia e resolvem conflitos com diálogo, sem bullying ou violência.',
+  },
+  {
+    id: 'amizades',
+    title: 'Amizades saudáveis',
+    message:
+      'Amigos de verdade apoiam seus sonhos, respeitam seus limites e celebram suas conquistas sem colocar você em situações de risco.',
+  },
+  {
+    id: 'convivencia',
+    title: 'Responsabilidade social',
+    message:
+      'Participar da horta, dos esportes, da arte e das atividades da turma fortalece a convivência, gera energia positiva e constrói uma comunidade mais unida.',
+  },
+];
+
+export const PROERD_TIPS: string[] = [
+  'Dizer "não, obrigado" com calma e segurança é sinal de coragem, nunca de fraqueza.',
+  'Cigarro eletrônico (vape), álcool e drogas prejudicam o cérebro, o pulmão e o fôlego nos esportes.',
+  'Amigos de verdade respeitam seus limites e nunca pressionam você a correr riscos.',
+  'Esporte, cuidado com a horta e arte no muro transformam energia em bem-estar e aprendizado.',
+  'Se alguém insistir em oferecer algo suspeito, afaste-se e converse com um adulto de confiança.',
+  'Respeito, diálogo e empatia tornam a escola um lugar mais seguro e acolhedor para todos.',
+  'Sua maior conquista é manter a mente livre para estudar, criar e realizar seus sonhos.',
 ];
 
 export const MISSIONS_LIST: MissionSpec[] = [
@@ -490,15 +1047,29 @@ export const SHOWCASE_SPACES: ShowcaseSpace[] = [
     walkSpawn: [14.2, 57.5],
   },
   {
+    id: 'espaco-proerd',
+    title: 'Espaço PROERD · Conscientização',
+    areaLabel: 'Pátio Central · Leão Daren',
+    description:
+      'Área educativa dedicada à prevenção às drogas, escolhas responsáveis, resistência à pressão de grupo, respeito, amizades saudáveis e cidadania.',
+    highlights: [
+      'Encontro com o Leão Daren e o modelo D.A.A.A. de decisão',
+      'Painéis informativos sobre convivência e escolhas seguras',
+      'Banco de convivência e jardim no coração do pátio escolar',
+    ],
+    camera: { t: [-10.5, 1.3, 21.5], dd: 12.5, th: 0.58, ph: 1.08 },
+    walkSpawn: [-8.2, 25.0],
+  },
+  {
     id: 'coordenacao',
     title: 'Coordenação e Nicho do Corredor',
     areaLabel: 'Entrada Oeste · Portas Azuis e Corredor',
     description:
-      'Mini coordenação logo à esquerda ao entrar pelas portas azuis e, no fim oeste do corredor principal, a parede vermelha afundada com duas portas trancadas e salas grandes ao fundo.',
+      'Mini coordenação à esquerda das portas azuis e, no fim oeste do corredor principal, a parede vermelha recuada com duas portas trancadas e salas amplas ao fundo.',
     highlights: [
       'Coordenação equipada com balcão à esquerda das portas azuis',
       'Parede vermelha recuada no corredor ao lado da Coordenação',
-      'Duas portas trancadas dando acesso a salas grandes com janelas nos fundos',
+      'Duas portas trancadas dando acesso às salas dos fundos',
     ],
     camera: { t: [-52.0, 1.4, 2.2], dd: 18, th: -0.95, ph: 1.05 },
     walkSpawn: [-46.4, 1.2],
@@ -587,6 +1158,7 @@ export const POIS: PoiSpec[] = [
   { name: 'Horta com sombrite', x: -45.7, z: -38.5, radius: 6 },
   { name: 'Torre de água', x: 6, z: 7, radius: 5 },
   { name: 'Escola', x: -24, z: 0, radius: 13 },
+  { name: 'Espaço PROERD', x: -10.5, z: 21.5, radius: 6 },
   { name: 'Portão da rua', x: 16, z: 57.5, radius: 6 },
   { name: 'Bicicletário', x: -26, z: 44, radius: 8 },
 ];
