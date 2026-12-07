@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, Settings, SkipForward, X } from 'lucide-react';
+import { ArrowRight, MonitorPlay, Settings, SkipForward, X } from 'lucide-react';
 import { AppPhase, QualityMode } from '../scene/data';
 import { CameraSettings } from '../scene/cameraSettings';
 import { AudioSettings } from '../scene/soundEngine';
@@ -24,7 +24,9 @@ interface StartOverlayProps {
   audioSettings: AudioSettings;
   isMobileTouch: boolean;
   isLandscape: boolean;
+  isAdmin?: boolean;
   onPressPlay: () => void;
+  onOpenParentsShowcase?: () => void;
   onReplayIntro?: () => void;
   onOpenSettings: () => void;
   onCloseSettings: () => void;
@@ -69,7 +71,9 @@ export function StartOverlay({
   audioSettings,
   isMobileTouch,
   isLandscape,
+  isAdmin = false,
   onPressPlay,
+  onOpenParentsShowcase,
   onReplayIntro,
   onOpenSettings,
   onCloseSettings,
@@ -112,21 +116,41 @@ export function StartOverlay({
                 'radial-gradient(circle at 50% 46%, rgba(9, 24, 16, 0.34) 0%, rgba(7, 19, 13, 0.68) 64%, rgba(4, 12, 8, 0.86) 100%)',
             }}
           >
-            {/* Top-right compact gear icon ONLY */}
-            <motion.button
-              type="button"
-              onClick={onOpenSettings}
-              aria-label="Abrir configurações"
-              title="Configurações"
-              initial={prefersReduced ? false : { opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.4, delay: 0.15 }}
-              whileHover={prefersReduced ? undefined : { scale: 1.07, rotate: 28 }}
-              whileTap={prefersReduced ? undefined : { scale: 0.94 }}
-              className="fixed top-4 right-4 sm:top-6 sm:right-6 w-11 h-11 rounded-full bg-[#0d2017]/90 border border-[#d6ccb4]/38 text-[#f5efe2] hover:border-[#86efac]/70 hover:text-[#86efac] shadow-[0_8px_24px_rgba(0,0,0,0.42)] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4ade80]"
-            >
-              <Settings className="w-5 h-5" aria-hidden="true" />
-            </motion.button>
+            {/* Top-right compact gear icon (+ discreet admin-only showcase trigger) */}
+            <div className="fixed top-4 right-4 sm:top-6 sm:right-6 flex items-center gap-2">
+              {isAdmin && onOpenParentsShowcase && (
+                <motion.button
+                  type="button"
+                  onClick={onOpenParentsShowcase}
+                  aria-label="Abrir apresentação para pais (Admin)"
+                  title="Telão de Apresentação para Pais (somente administrador)"
+                  initial={prefersReduced ? false : { opacity: 0, scale: 0.9 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.4, delay: 0.12 }}
+                  whileHover={prefersReduced ? undefined : { scale: 1.04 }}
+                  whileTap={prefersReduced ? undefined : { scale: 0.95 }}
+                  className="h-11 px-3.5 rounded-full bg-[#241e0d]/95 border border-[#e9c46a]/65 text-[#f5efe2] hover:border-[#e9c46a] hover:bg-[#312811] shadow-[0_8px_24px_rgba(0,0,0,0.42)] inline-flex items-center gap-2 text-xs font-extrabold tracking-wide cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <MonitorPlay className="w-4 h-4 text-[#e9c46a]" aria-hidden="true" />
+                  <span>Telão Pais</span>
+                </motion.button>
+              )}
+
+              <motion.button
+                type="button"
+                onClick={onOpenSettings}
+                aria-label="Abrir configurações"
+                title="Configurações"
+                initial={prefersReduced ? false : { opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 0.4, delay: 0.15 }}
+                whileHover={prefersReduced ? undefined : { scale: 1.07, rotate: 28 }}
+                whileTap={prefersReduced ? undefined : { scale: 0.94 }}
+                className="w-11 h-11 rounded-full bg-[#0d2017]/90 border border-[#d6ccb4]/38 text-[#f5efe2] hover:border-[#86efac]/70 hover:text-[#86efac] shadow-[0_8px_24px_rgba(0,0,0,0.42)] flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4ade80]"
+              >
+                <Settings className="w-5 h-5" aria-hidden="true" />
+              </motion.button>
+            </div>
 
             {/* Centered Hero Stack: Title + School Subtitle + Primary CTA */}
             <div className="max-w-3xl w-full flex flex-col items-center">

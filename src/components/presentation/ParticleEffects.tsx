@@ -177,8 +177,8 @@ export function ParticleEffects({
     const h = canvas.clientHeight || window.innerHeight;
     const cfg = PRESET_PALETTES[preset];
     const targetCount = Math.max(
-      6,
-      Math.round(cfg.count * (lowPerf ? 0.34 : window.innerWidth < 768 ? 0.5 : 0.72))
+      5,
+      Math.round(cfg.count * (lowPerf ? 0.28 : window.innerWidth < 768 ? 0.42 : 0.58))
     );
     const pool: Particle[] = [];
     for (let i = 0; i < targetCount; i++) {
@@ -239,13 +239,14 @@ export function ParticleEffects({
     let height = 0;
     let hidden = document.hidden;
 
+    let curDpr = 1;
     const syncSize = () => {
-      const dpr = lowPerfRef.current ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+      curDpr = lowPerfRef.current ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
       width = Math.max(1, window.innerWidth);
       height = Math.max(1, window.innerHeight);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvas.width = Math.round(width * curDpr);
+      canvas.height = Math.round(height * curDpr);
+      ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
     };
 
     syncSize();
@@ -253,21 +254,20 @@ export function ParticleEffects({
 
     const drawParticle = (p: Particle) => {
       if (p.alpha <= 0.01) return;
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
+      ctx.globalAlpha = p.alpha > 1 ? 1 : p.alpha;
       ctx.fillStyle = p.color;
-      if (p.shape === 'leaf') {
-        drawLeaf(ctx, p.size);
-      } else if (p.shape === 'star') {
-        drawFourPointStar(ctx, p.size);
+      if (p.shape === 'leaf' || p.shape === 'star') {
+        const c = Math.cos(p.rot) * curDpr;
+        const s = Math.sin(p.rot) * curDpr;
+        ctx.setTransform(c, s, -s, c, p.x * curDpr, p.y * curDpr);
+        if (p.shape === 'leaf') drawLeaf(ctx, p.size);
+        else drawFourPointStar(ctx, p.size);
       } else {
+        ctx.setTransform(curDpr, 0, 0, curDpr, p.x * curDpr, p.y * curDpr);
         ctx.beginPath();
         ctx.arc(0, 0, p.size, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.restore();
     };
 
     const stopLoop = () => {
@@ -290,6 +290,7 @@ export function ParticleEffects({
       lastTs = now;
       const dt = Math.min(0.05, Math.max(0, rawDt));
 
+      ctx.setTransform(curDpr, 0, 0, curDpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       const t = now * 0.001;
 

@@ -31,6 +31,12 @@ function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): 
   );
 }
 
+const _pooledPose: SampledCameraPose = {
+  pos: [32, 41, 68],
+  lookAt: [-17, 1, 2],
+  fov: 50,
+};
+
 /**
  * Samples a normalized (0..1) multi-keyframe camera spline with optional subtle
  * ambient breathing motion so even stabilized hero shots feel alive.
@@ -43,11 +49,25 @@ export function sampleCameraTrack(
   breathingAmp = 0.14
 ): SampledCameraPose {
   if (track.length === 0) {
-    return { pos: [32, 41, 68], lookAt: [-17, 1, 2], fov: 50 };
+    _pooledPose.pos[0] = 32;
+    _pooledPose.pos[1] = 41;
+    _pooledPose.pos[2] = 68;
+    _pooledPose.lookAt[0] = -17;
+    _pooledPose.lookAt[1] = 1;
+    _pooledPose.lookAt[2] = 2;
+    _pooledPose.fov = 50;
+    return _pooledPose;
   }
   if (track.length === 1) {
     const k = track[0];
-    return { pos: [...k.pos], lookAt: [...k.lookAt], fov: k.fov ?? 52 };
+    _pooledPose.pos[0] = k.pos[0];
+    _pooledPose.pos[1] = k.pos[1];
+    _pooledPose.pos[2] = k.pos[2];
+    _pooledPose.lookAt[0] = k.lookAt[0];
+    _pooledPose.lookAt[1] = k.lookAt[1];
+    _pooledPose.lookAt[2] = k.lookAt[2];
+    _pooledPose.fov = k.fov ?? 52;
+    return _pooledPose;
   }
 
   const p = clamp01(rawProgress);
@@ -79,24 +99,21 @@ export function sampleCameraTrack(
 
   const f1 = k1.fov ?? 52;
   const f2 = k2.fov ?? 52;
-  const fov = f1 + (f2 - f1) * localT;
+  _pooledPose.fov = f1 + (f2 - f1) * localT;
+  _pooledPose.lookAt[0] = lx;
+  _pooledPose.lookAt[1] = ly;
+  _pooledPose.lookAt[2] = lz;
 
   if (reducedMotion || breathingAmp <= 0) {
-    return {
-      pos: [px, py, pz],
-      lookAt: [lx, ly, lz],
-      fov,
-    };
+    _pooledPose.pos[0] = px;
+    _pooledPose.pos[1] = py;
+    _pooledPose.pos[2] = pz;
+    return _pooledPose;
   }
 
   // Gentle breathing drift (safe even inside indoor rooms)
-  const bx = Math.sin(elapsedSec * 0.55) * breathingAmp;
-  const by = Math.cos(elapsedSec * 0.42) * breathingAmp * 0.45;
-  const bz = Math.cos(elapsedSec * 0.48) * breathingAmp * 0.65;
-
-  return {
-    pos: [px + bx, py + by, pz + bz],
-    lookAt: [lx, ly, lz],
-    fov,
-  };
+  _pooledPose.pos[0] = px + Math.sin(elapsedSec * 0.55) * breathingAmp;
+  _pooledPose.pos[1] = py + Math.cos(elapsedSec * 0.42) * breathingAmp * 0.45;
+  _pooledPose.pos[2] = pz + Math.cos(elapsedSec * 0.48) * breathingAmp * 0.65;
+  return _pooledPose;
 }

@@ -9,6 +9,7 @@ import {
   CameraPresetKey,
   DEFAULT_SKIN_COLOR,
   DoorGroup,
+  EXHIBITION_IMAGE_CLEARED,
   FootballPosition,
   FootballScores,
   FootballTeam,
@@ -21,12 +22,14 @@ import {
   NavMode,
   POIS,
   QualityMode,
+  RECOGNITION_AREA_POS,
   SHOWCASE_SPACES,
   SPRAY_COLORS,
   SaveCelebrationType,
   SkyPreset,
   SprayStroke,
   TOUR_STOPS,
+  resolveExhibitionImage,
 } from './data';
 import { applyAvatarSkinTone, buildStylizedAvatar, disposeAvatarGroup } from './avatarBuilder';
 import { AudioSettings, SoundEngine } from './soundEngine';
@@ -119,6 +122,10 @@ export interface EngineCallbacks {
   onOpenCompostChallenge?: () => void;
   onOpenFootballModal?: (courtIndex: 0 | 1) => void;
   onOpenProerd?: () => void;
+  onOpenRanking?: () => void;
+  onOpenTeacherGallery?: () => void;
+  onGpsUpdate?: (info: { dist: number; relAngleDeg: number; arrived: boolean; targetId: string }) => void;
+  onScoreGain?: (delta: number) => void;
   onSeedCollected?: (seedId: string, label: string) => void;
   onArriveTourStop: (stopIndex: number) => void;
   onCompleteAllPois: () => void;
@@ -548,6 +555,14 @@ export class HortaEngine {
   private lastSprayNormal: THREE.Vector3 | null = null;
   private sprayPreviewAccum = 0;
   private raycaster = new THREE.Raycaster();
+  private pickTargets: THREE.Object3D[] = [];
+  private lastContextTriggerAt = 0;
+  private allMissionsTimer: number | null = null;
+  private gpsTarget: { id: string; x: number; z: number; arriveRadius: number } | null = null;
+  private gpsPathX = new Float64Array(12);
+  private gpsPathZ = new Float64Array(12);
+  private gpsEmitAccum = 0;
+  private lastGpsEmitSig = '';
 
   // Simulation & Game state
   private phase: AppPhase = 'start';
@@ -987,6 +1002,29 @@ export class HortaEngine {
     cv.addEventListener('webglcontextlost', this.onContextLostBound);
     cv.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    // Indexa apenas malhas interativas para raycasting rápido em Chromebooks e celulares
+    this.pickTargets = [];
+    this.world.scene.traverse((obj) => {
+      const ud = obj.userData;
+      if (
+        ud &&
+        (ud.sprayCan !== undefined ||
+          ud.schoolBell ||
+          ud.chalkboard !== undefined ||
+          ud.exhibitionId ||
+          ud.compost ||
+          ud.tire !== undefined ||
+          ud.proerd ||
+          ud.lockedDoor !== undefined ||
+          ud.rankingBoard ||
+          ud.teacherGallery)
+      ) {
+        if ((obj as THREE.Mesh).isMesh) {
+          this.pickTargets.push(obj);
+        }
+      }
+    });
+
     this.emitHud();
     this.scheduleNextFrame();
   }
@@ -1158,7 +1196,7 @@ export class HortaEngine {
       z: 7,
       r: 4,
       kind: 'water',
-      label: () => 'Torre de água',
+      label: () => "Caixa d'água",
       run: () => {
         this.sound.playChime();
         this.callbacks.onOpenWaterTower();
@@ -1245,6 +1283,30 @@ export class HortaEngine {
       run: () => {
         this.sound.playChime();
         this.callbacks.onOpenProerd?.();
+      },
+    });
+
+    addAction({
+      x: 17.45,
+      z: RECOGNITION_AREA_POS.rankingBoard.z,
+      r: 3.4,
+      kind: 'ranking',
+      label: () => 'Ver classificação geral (4º em diante)',
+      run: () => {
+        this.sound.playChime();
+        this.callbacks.onOpenRanking?.();
+      },
+    });
+
+    addAction({
+      x: 16.05,
+      z: RECOGNITION_AREA_POS.teacherGallery.z,
+      r: 4.3,
+      kind: 'teachers',
+      label: () => 'Ver homenagem aos professores',
+      run: () => {
+        this.sound.playChime();
+        this.callbacks.onOpenTeacherGallery?.();
       },
     });
 
@@ -1382,7 +1444,11 @@ export class HortaEngine {
     }
     this.emitHud();
     if (this.missions.length === MISSIONS_LIST.length) {
-      window.setTimeout(() => {
+      if (this.allMissionsTimer !== null) {
+        window.clearTimeout(this.allMissionsTimer);
+      }
+      this.allMissionsTimer = window.setTimeout(() => {
+        this.allMissionsTimer = null;
         this.callbacks.onCompleteAllMissions();
       }, 900);
     }
@@ -1394,6 +1460,27 @@ export class HortaEngine {
       localStorage.setItem('horta_score', String(this.score));
     } catch {
       // Ignore
+    }
+    if (points > 0) {
+      this.callbacks.onScoreGain?.(points);
+    }
+  }
+
+  public awardExternalScore(points: number) {
+    if (points <= 0) return;
+    this.addScore(points);
+    this.sound.playChime();
+    this.emitHud();
+  }
+
+  public setGpsTarget(target: { id: string; x: number; z: number; arriveRadius: number } | null) {
+    this.gpsTarget = target;
+    this.lastGpsEmitSig = '';
+    if (!target) {
+      for (let i = 0; i < this.world.gpsTrail.length; i++) {
+        this.world.gpsTrail[i].g.visible = false;
+      }
+      this.world.gpsBeacon.visible = false;
     }
   }
 
@@ -1452,12 +1539,12 @@ export class HortaEngine {
     }
 
     const dr = this.world.doors.find((q) => q.grp === 'rua');
-    const gateOpen = Boolean(dr && dr.t > 0.5 && Math.abs(this.eye.z - 57.5) < 1.2);
-    const inWestRoomsOrPatio = this.eye.z >= -15.5 && this.eye.z <= 17.5;
-    const minX = this.isAdmin && this.adminNoclip ? -68.0 : inWestRoomsOrPatio ? -63.8 : -48.0;
-    const maxX = gateOpen || (this.isAdmin && this.adminNoclip) ? 20.1 : 18.6;
-    const minZ = -49.2;
-    const maxZ = 61.2;
+    const gateOpen = Boolean(dr && dr.t > 0.5 && Math.abs(this.eye.z - 57.5) < 1.35);
+    const inWestRoomsOrPatio = this.eye.z >= -15.5 && this.eye.z <= 17.2;
+    const minX = this.isAdmin && this.adminNoclip ? -68.0 : inWestRoomsOrPatio ? -63.9 : -48.1;
+    const maxX = gateOpen ? 26.8 : this.isAdmin && this.adminNoclip ? 30.0 : 18.6;
+    const minZ = -49.4;
+    const maxZ = 61.4;
 
     let hitBarrier = false;
     if (this.eye.x < minX) {
@@ -1479,7 +1566,7 @@ export class HortaEngine {
       const now = Date.now();
       if (now - this.lastBoundaryToast > 3200) {
         this.lastBoundaryToast = now;
-        this.callbacks.onToast('Área em construção! Pague 50 dólares para ver');
+        this.callbacks.onToast('Área ainda em construção.');
       }
     }
   }
@@ -2245,7 +2332,7 @@ export class HortaEngine {
       this.callbacks.onToast(msg);
     };
 
-    const hits = this.raycaster.intersectObjects(this.world.scene.children, true);
+    const hits = this.raycaster.intersectObjects(this.pickTargets, false);
     for (const h of hits) {
       const ud = h.object.userData;
       if (ud.sprayCan !== undefined) {
@@ -2320,6 +2407,24 @@ export class HortaEngine {
         }
         this.sound.playChime();
         this.callbacks.onOpenProerd?.();
+        return true;
+      }
+      if (ud.rankingBoard) {
+        if (!isNear(RECOGNITION_AREA_POS.rankingBoard.x, RECOGNITION_AREA_POS.rankingBoard.z, 6.2)) {
+          warnTooFar('Chegue perto do painel para abrir a classificação geral!');
+          return true;
+        }
+        this.sound.playChime();
+        this.callbacks.onOpenRanking?.();
+        return true;
+      }
+      if (ud.teacherGallery) {
+        if (!isNear(RECOGNITION_AREA_POS.teacherGallery.x, RECOGNITION_AREA_POS.teacherGallery.z, 7.6)) {
+          warnTooFar('Chegue perto da galeria para ler a homenagem aos professores!');
+          return true;
+        }
+        this.sound.playChime();
+        this.callbacks.onOpenTeacherGallery?.();
         return true;
       }
       if (ud.lockedDoor !== undefined) {
@@ -3378,7 +3483,7 @@ export class HortaEngine {
         this.camera.updateProjectionMatrix();
         pc.initialized = true;
       } else {
-        const lambda = 7.5;
+        const lambda = 8.8;
         this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, pc.pos.x, lambda, dt);
         this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, pc.pos.y, lambda, dt);
         this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, pc.pos.z, lambda, dt);
@@ -3386,7 +3491,7 @@ export class HortaEngine {
         pc.curLook.y = THREE.MathUtils.damp(pc.curLook.y, pc.look.y, lambda, dt);
         pc.curLook.z = THREE.MathUtils.damp(pc.curLook.z, pc.look.z, lambda, dt);
         if (Math.abs(this.camera.fov - pc.fov) > 0.04) {
-          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, pc.fov, 6.0, dt);
+          this.camera.fov = THREE.MathUtils.damp(this.camera.fov, pc.fov, 7.0, dt);
           this.camera.updateProjectionMatrix();
         }
       }
@@ -3412,30 +3517,31 @@ export class HortaEngine {
         }
       }
     } else if (this.phase === 'gate') {
-      this.gateCutsceneT = Math.min(1, this.gateCutsceneT + dt / 4.2);
+      // Animação suave e ágil entrando pelo portão (sempre olhando para o pátio, sem expor placas externas)
+      this.gateCutsceneT = Math.min(1, this.gateCutsceneT + dt / 3.35);
       const u = this.gateCutsceneT;
-      const smoothU = u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
-      // Walk avatar from outside gate (x = 22.0) past bicicletário to x = 14.2
-      const avX = 22.0 - smoothU * 7.8;
+      const smoothU = u * u * u * (u * (u * 6 - 15) + 10);
+      const avX = 21.6 - smoothU * 7.4;
       const avZ = 57.5;
       const avYaw = -Math.PI / 2;
       this.syncLocalAvatarAt(avX, avZ, avYaw);
       if (this.localAvatar) {
-        this.animateAvatar(this.localAvatar, dt, tSec, u < 0.88 ? 2.8 : 0.4, now);
+        this.animateAvatar(this.localAvatar, dt, tSec, u < 0.86 ? 2.75 : 0.35, now);
       }
 
       if (u < 0.72) {
         const sub = u / 0.72;
-        const backDist = 4.2 - sub * 1.4;
-        const camY = 2.65 - sub * 0.55;
-        const camZ = avZ + (1 - sub) * 1.3;
+        const easeSub = sub * sub * (3 - 2 * sub);
+        const backDist = 3.5 - easeSub * 1.1;
+        const camY = 2.48 - easeSub * 0.42;
+        const camZ = avZ + (1 - easeSub) * 0.85;
         this.camera.position.set(avX + backDist, camY, camZ);
-        this.camera.lookAt(avX - 2.4, 1.45, avZ);
+        this.camera.lookAt(avX - 5.2, 1.48, avZ);
       } else {
         const zoomU = (u - 0.72) / 0.28;
-        const easeZoom = zoomU * zoomU * (3 - 2 * zoomU);
-        const startPosX = avX + 2.8;
-        const startPosY = 2.1;
+        const easeZoom = zoomU * zoomU * zoomU * (zoomU * (zoomU * 6 - 15) + 10);
+        const startPosX = avX + 2.4;
+        const startPosY = 2.06;
         if (this.thirdPerson) {
           const endX = avX + 3.9;
           const endY = 2.38;
@@ -3444,13 +3550,13 @@ export class HortaEngine {
             startPosY + (endY - startPosY) * easeZoom,
             avZ
           );
-          this.camera.lookAt(avX - 4.0, 1.48, avZ);
+          this.camera.lookAt(avX - 5.2, 1.48, avZ);
         } else {
           const camX = startPosX + (avX - startPosX) * easeZoom;
           const camY = startPosY + (1.7 - startPosY) * easeZoom;
           this.camera.position.set(camX, camY, avZ);
-          this.camera.lookAt(avX - 4.0, 1.62, avZ);
-          if (this.localAvatar && zoomU > 0.78) {
+          this.camera.lookAt(avX - 5.2, 1.62, avZ);
+          if (this.localAvatar && zoomU > 0.74) {
             this.localAvatar.g.visible = false;
           }
         }
@@ -3864,42 +3970,69 @@ export class HortaEngine {
       }
     }
 
-    // Golden seeds gentle spin + proximity pickup
-    const seeds = this.world.goldenSeeds;
-    for (let i = 0; i < seeds.length; i++) {
-      const sd = seeds[i];
-      if (!sd.collected) {
-        sd.mesh.rotation.y += dt * 2.2;
-        sd.mesh.position.y = 1.15 + Math.sin(tSec * 3.0 + i) * 0.12;
-        if (this.phase === 'play' && this.mode === 'e') {
-          const dist = Math.hypot(sd.x - this.eye.x, sd.z - this.eye.z);
-          if (dist < 1.45) {
-            sd.collected = true;
-            sd.mesh.visible = false;
-            this.collectedSeedIds.add(sd.id);
-            try {
-              localStorage.setItem('horta_seeds', JSON.stringify([...this.collectedSeedIds]));
-            } catch {
-              // Ignore
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
+    const inPresentation = Boolean(this.presentationCam);
+
+    // Golden seeds gentle spin + proximity pickup (distance-gated & skipped during presentation)
+    if (!inPresentation) {
+      const seeds = this.world.goldenSeeds;
+      for (let i = 0; i < seeds.length; i++) {
+        const sd = seeds[i];
+        if (!sd.collected) {
+          const cdx = sd.x - camX;
+          const cdz = sd.z - camZ;
+          if (cdx * cdx + cdz * cdz < 28 * 28) {
+            sd.mesh.rotation.y += dt * 2.2;
+            sd.mesh.position.y = 1.15 + Math.sin(tSec * 3.0 + i) * 0.12;
+          }
+          if (this.phase === 'play' && this.mode === 'e') {
+            const dist = Math.hypot(sd.x - this.eye.x, sd.z - this.eye.z);
+            if (dist < 1.45) {
+              sd.collected = true;
+              sd.mesh.visible = false;
+              this.collectedSeedIds.add(sd.id);
+              try {
+                localStorage.setItem('horta_seeds', JSON.stringify([...this.collectedSeedIds]));
+              } catch {
+                // Ignore
+              }
+              this.addScore(10);
+              this.sound.playSeedCollect();
+              this.callbacks.onSeedCollected?.(sd.id, sd.label);
+              this.emitHud();
             }
-            this.addScore(10);
-            this.sound.playSeedCollect();
-            this.callbacks.onSeedCollected?.(sd.id, sd.label);
-            this.emitHud();
+          }
+        }
+      }
+
+      // Spray cans subtle animation (distance-gated)
+      for (let i = 0; i < this.world.sprayCans.length; i++) {
+        const c = this.world.sprayCans[i];
+        const cdx = c.x - camX;
+        const cdz = c.z - camZ;
+        if (cdx * cdx + cdz * cdz < 26 * 26) {
+          c.g.position.y = c.y + Math.sin(t * 0.0035 + i) * 0.04;
+          c.g.rotation.y += dt * 0.9;
+        }
+      }
+
+      // Aceno natural dos futuros avatares 3D dos professores (quando fotos reais forem integradas)
+      const waveList = this.world.teacherWaveTargets;
+      if (waveList.length > 0) {
+        const tdx = RECOGNITION_AREA_POS.teacherGallery.x - camX;
+        const tdz = RECOGNITION_AREA_POS.teacherGallery.z - camZ;
+        if (tdx * tdx + tdz * tdz < 22 * 22) {
+          for (let i = 0; i < waveList.length; i++) {
+            const wt = waveList[i];
+            wt.armPivot.rotation.z = -2.35 + Math.sin(tSec * 2.6 + wt.phase) * 0.28;
           }
         }
       }
     }
 
-    // Spray cans subtle animation
-    for (let i = 0; i < this.world.sprayCans.length; i++) {
-      const c = this.world.sprayCans[i];
-      c.g.position.y = c.y + Math.sin(t * 0.0035 + i) * 0.04;
-      c.g.rotation.y += dt * 0.9;
-    }
-
-    // Rain
-    if (this.rainOn) {
+    // Rain (skipped during opening presentation)
+    if (this.rainOn && !inPresentation) {
       const posAttr = this.world.rain.geometry.attributes.position as THREE.BufferAttribute;
       const activeRainCount =
         this.effectiveQuality === 'leve' ? Math.min(450, this.world.rainCount) : this.world.rainCount;
@@ -3913,7 +4046,7 @@ export class HortaEngine {
 
     // Detect if player is inside one of the 2 football courts
     let detectedCourt: 0 | 1 | null = null;
-    if (this.mode === 'e' && this.phase === 'play') {
+    if (!inPresentation && this.mode === 'e' && this.phase === 'play') {
       if (this.eye.x >= -28.5 && this.eye.x <= 16.5 && this.eye.z >= -45.5 && this.eye.z <= -18.5) {
         detectedCourt = 0;
       } else if (
@@ -3929,7 +4062,7 @@ export class HortaEngine {
     this.activeCourt = detectedCourt;
 
     // Balls, goals & water drops
-    const ex = this.mode === 'e' && this.phase === 'play' && this.eye.y < 4.5;
+    const ex = !inPresentation && this.mode === 'e' && this.phase === 'play' && this.eye.y < 4.5;
     const frictionRate = this.ballGravity === 'lua' ? 0.65 : this.ballGravity === 'turbo' ? 0.45 : 0.3;
     const ballGravityAcc = this.ballGravity === 'lua' ? 5.8 : 16.5;
     const gkDiving = this.footballPosition === 'goleiro' && this.gkDiveTimer > 0;
@@ -3944,7 +4077,7 @@ export class HortaEngine {
     const balls = this.world.balls;
     let closestBallDist: number | null = null;
     let closestBallIdx = -1;
-    for (let ballIdx = 0; ballIdx < balls.length; ballIdx++) {
+    for (let ballIdx = 0; !inPresentation && ballIdx < balls.length; ballIdx++) {
       const b = balls[ballIdx];
       const isGoalShotBall = Boolean(this.goalShot && this.goalShot.ballIdx === ballIdx);
       if (ex && !isGoalShotBall) {
@@ -4268,6 +4401,208 @@ export class HortaEngine {
       p.mat.opacity = p.baseOpacity * fade * (isClose ? 1 : 0.72);
       const sc = p.baseScale * (isClose ? 1.06 + bob * 0.05 : 0.88 + fade * 0.12);
       p.mesh.scale.set(sc, sc, 1);
+    }
+
+    // 3D GPS floating directional arrow & discreet destination beacon (zero GC)
+    const gps = this.gpsTarget;
+    if (gps && showExplorePrompts) {
+      const exPos = this.eye.x;
+      const ezPos = this.eye.z;
+      const gdx = gps.x - exPos;
+      const gdz = gps.z - ezPos;
+      const gDist = Math.hypot(gdx, gdz);
+      const arrived = gDist <= gps.arriveRadius;
+
+      // Rota inteligente com mini setinhas no chão passando pelas portas alinhadas (-20.7) sem atravessar paredes
+      const pxArr = this.gpsPathX;
+      const pzArr = this.gpsPathZ;
+      let pCount = 0;
+      const pushPt = (wx: number, wz: number) => {
+        if (pCount > 0) {
+          const prevDx = wx - pxArr[pCount - 1];
+          const prevDz = wz - pzArr[pCount - 1];
+          if (prevDx * prevDx + prevDz * prevDz < 0.25) return;
+        }
+        if (pCount < pxArr.length) {
+          pxArr[pCount] = wx;
+          pzArr[pCount] = wz;
+          pCount++;
+        }
+      };
+
+      const DOOR_X = -20.7;
+      const targetIsRoom = gps.id === 'sala-1' || gps.id === 'sala-2';
+      const inRoomBlock = exPos >= -31.1 && exPos <= -15.8 && ezPos >= -9.4 && ezPos <= 10.25;
+      const inWestCorridor = exPos >= -48.3 && exPos < -31.1 && ezPos >= -1.6 && ezPos <= 2.4;
+
+      pushPt(exPos, ezPos);
+
+      if (targetIsRoom) {
+        if (inRoomBlock) {
+          if (gps.id === 'sala-1') {
+            if (ezPos > 2.45) pushPt(DOOR_X, 2.4);
+            if (ezPos > -1.55) pushPt(DOOR_X, -1.6);
+          } else {
+            if (ezPos < -1.65) pushPt(DOOR_X, -1.6);
+            if (ezPos < 2.35) pushPt(DOOR_X, 2.4);
+          }
+        } else if (inWestCorridor) {
+          pushPt(DOOR_X, 0.4);
+          pushPt(DOOR_X, gps.id === 'sala-1' ? -1.6 : 2.4);
+        } else {
+          if (ezPos < -9.4 && exPos < -4.0) {
+            pushPt(-3.4, Math.min(-11.4, ezPos));
+            pushPt(-3.4, 12.6);
+          }
+          if (ezPos > 10.5 || exPos > -15.8) {
+            pushPt(DOOR_X, 11.8);
+          }
+          pushPt(DOOR_X, 9.6);
+          if (gps.id === 'sala-1') {
+            pushPt(DOOR_X, 2.4);
+            pushPt(DOOR_X, -1.6);
+            pushPt(DOOR_X, -4.4);
+          } else {
+            pushPt(DOOR_X, 6.2);
+          }
+        }
+      } else if (inRoomBlock) {
+        if (ezPos < -1.6) pushPt(DOOR_X, -1.6);
+        if (ezPos < 2.45) pushPt(DOOR_X, 2.4);
+        pushPt(DOOR_X, 11.8);
+        if (gps.z < 9.5 && gps.x > -6.0) {
+          pushPt(-3.2, 12.4);
+        } else if (gps.z < -9.5 && gps.x < -4.5) {
+          pushPt(-3.2, 12.4);
+          pushPt(-3.2, -11.6);
+        }
+      } else if (ezPos > 10.6 && gps.z < -9.5 && gps.x < -4.5) {
+        pushPt(-3.2, 12.4);
+        pushPt(-3.2, -11.6);
+      } else if (ezPos < -9.5 && exPos < -4.5 && gps.z > 10.6) {
+        pushPt(-3.2, -11.6);
+        pushPt(-3.2, 12.4);
+      }
+
+      pushPt(gps.x, gps.z);
+
+      // Calcula comprimento total da rota e posiciona as mini setinhas no chão com onda animada
+      let totalLen = 0;
+      for (let i = 0; i < pCount - 1; i++) {
+        totalLen += Math.hypot(pxArr[i + 1] - pxArr[i], pzArr[i + 1] - pzArr[i]);
+      }
+
+      const trail = this.world.gpsTrail;
+      let used = 0;
+      const stopBeforeEnd = Math.min(2.1, gps.arriveRadius * 0.45);
+      const maxDist = Math.min(totalLen - stopBeforeEnd, 24.5);
+
+      if (!arrived && maxDist > 1.35 && pCount >= 2) {
+        const spacing = 1.45;
+        const flow = (tSec * 1.35) % spacing;
+        let segIdx = 0;
+        let segStart = 0;
+        let segDx = pxArr[1] - pxArr[0];
+        let segDz = pzArr[1] - pzArr[0];
+        let segLen = Math.hypot(segDx, segDz);
+
+        for (let s = 1.25 + flow; s <= maxDist && used < trail.length; s += spacing) {
+          while (segIdx < pCount - 2 && s > segStart + segLen) {
+            segStart += segLen;
+            segIdx++;
+            segDx = pxArr[segIdx + 1] - pxArr[segIdx];
+            segDz = pzArr[segIdx + 1] - pzArr[segIdx];
+            segLen = Math.hypot(segDx, segDz);
+          }
+          if (segLen < 0.001) continue;
+          const uSeg = Math.min(1, Math.max(0, (s - segStart) / segLen));
+          const ax = pxArr[segIdx] + segDx * uSeg;
+          const az = pzArr[segIdx] + segDz * uSeg;
+          const yawAng = Math.atan2(segDx, segDz);
+
+          // Altura precisa acima do piso do corredor (0.122), salas (0.106) ou pátio/estrada (0.058)
+          const onCorridor = ax >= -50.6 && ax <= -15.7 && az >= -1.75 && az <= 2.55;
+          const onRoomFloor = ax >= -54.6 && ax <= -6.0 && az >= -9.6 && az <= 10.4;
+          const ay = onCorridor ? 0.148 : onRoomFloor ? 0.132 : 0.088;
+
+          const fadeIn = Math.min(1, (s - 1.0) / 1.15);
+          const fadeOut = Math.min(1, (maxDist - s) / 3.8 + 0.18);
+          const wave = 0.5 + 0.5 * Math.sin(s * 1.25 - tSec * 6.2);
+          const alpha = Math.max(0, Math.min(1, fadeIn * fadeOut * (0.58 + 0.42 * wave)));
+          const sc = 0.84 + 0.22 * wave;
+
+          const item = trail[used++];
+          item.g.visible = true;
+          item.g.position.set(ax, ay, az);
+          item.g.rotation.set(0, yawAng, 0);
+          item.g.scale.set(sc, 1, sc);
+          item.mat.opacity = 0.88 * alpha;
+          item.tipMat.opacity = 0.96 * alpha;
+          item.rimMat.opacity = 0.64 * alpha;
+        }
+      }
+      for (; used < trail.length; used++) {
+        trail[used].g.visible = false;
+      }
+
+      // Marcador vertical discreto no destino real (oculta ao ficar muito próximo para não atrapalhar)
+      const beaconVisible = gDist > 2.4;
+      this.world.gpsBeacon.visible = beaconVisible;
+      if (beaconVisible) {
+        this.world.gpsBeacon.position.set(gps.x, 0, gps.z);
+        const diamond = this.world.gpsBeacon.children[1];
+        if (diamond) {
+          diamond.position.y = 3.15 + Math.sin(tSec * 2.6) * 0.22;
+          diamond.rotation.y += dt * 1.6;
+        }
+        const ring = this.world.gpsBeacon.children[2];
+        if (ring) {
+          const rs = 0.92 + Math.sin(tSec * 3.2) * 0.14;
+          ring.scale.set(rs, rs, 1);
+        }
+      }
+
+      // Ângulo relativo do primeiro trecho real da rota para o ícone compacto do HUD
+      let guideX = gps.x;
+      let guideZ = gps.z;
+      for (let i = 1; i < pCount; i++) {
+        if (Math.hypot(pxArr[i] - exPos, pzArr[i] - ezPos) >= 0.85) {
+          guideX = pxArr[i];
+          guideZ = pzArr[i];
+          break;
+        }
+      }
+      const sdx = guideX - exPos;
+      const sdz = guideZ - ezPos;
+
+      this.gpsEmitAccum += dt;
+      if (this.gpsEmitAccum >= 0.06) {
+        this.gpsEmitAccum = 0;
+        const fwdX = Math.sin(this.yaw);
+        const fwdZ = Math.cos(this.yaw);
+        const rightX = -Math.cos(this.yaw);
+        const rightZ = Math.sin(this.yaw);
+        const dotFwd = sdx * fwdX + sdz * fwdZ;
+        const dotRight = sdx * rightX + sdz * rightZ;
+        const relRad = Math.atan2(dotRight, dotFwd);
+        const distRounded = Math.max(0, Math.round(gDist));
+        const angleRounded = Math.round((relRad * 180) / Math.PI);
+        const sig = `${gps.id}:${distRounded}:${angleRounded}:${arrived ? 1 : 0}`;
+        if (sig !== this.lastGpsEmitSig) {
+          this.lastGpsEmitSig = sig;
+          this.callbacks.onGpsUpdate?.({
+            dist: distRounded,
+            relAngleDeg: angleRounded,
+            arrived,
+            targetId: gps.id,
+          });
+        }
+      }
+    } else {
+      for (let i = 0; i < this.world.gpsTrail.length; i++) {
+        this.world.gpsTrail[i].g.visible = false;
+      }
+      this.world.gpsBeacon.visible = false;
     }
 
     // Exploration stamps (POIs) & Nearby Space mini-presentation
@@ -5757,6 +6092,13 @@ export class HortaEngine {
         this.updateCamera();
         break;
       }
+      case 'tp_professores': {
+        this.teleportTo(10.6, 29.8);
+        this.yaw = -Math.PI / 2;
+        this.pit = -0.02;
+        this.updateCamera();
+        break;
+      }
       case 'add_points_50': {
         this.addScore(50);
         this.sound.playChime();
@@ -6044,10 +6386,13 @@ export class HortaEngine {
     this.tourTween = null;
     this.gateCutsceneT = 0;
     this.world.doors.forEach((d) => {
-      if (d.grp === 'rua') d.target = 1;
+      if (d.grp === 'rua') {
+        d.t = 0.45;
+        d.target = 1;
+      }
     });
     this.sound.playDoor(true);
-    this.syncLocalAvatarAt(22.0, 57.5, -Math.PI / 2);
+    this.syncLocalAvatarAt(21.6, 57.5, -Math.PI / 2);
     if (this.localAvatar) {
       this.localAvatar.pose = 'none';
       this.localAvatar.poseUntil = 0;
@@ -6088,9 +6433,9 @@ export class HortaEngine {
   public updateLeaderboard(
     players: { name: string; color: string; score: number; goals?: number }[]
   ) {
-    const sorted = [...players]
-      .sort((a, b) => b.score - a.score || (b.goals ?? 0) - (a.goals ?? 0))
-      .slice(0, 3);
+    const sorted = [...players].sort(
+      (a, b) => b.score - a.score || (b.goals ?? 0) - (a.goals ?? 0)
+    );
     const sig = sorted.map((p) => `${p.name}:${p.color}:${p.score}`).join('|');
     if (sig === this.lastPodiumSig) return;
     this.lastPodiumSig = sig;
@@ -6099,7 +6444,8 @@ export class HortaEngine {
       color: p.color,
       score: p.score,
     }));
-    this.world.updatePodium(visuals);
+    this.world.updatePodium(visuals.slice(0, 3));
+    this.world.updateRankingBoard(visuals.slice(3), visuals.length);
   }
 
   public isProerdPledged(): boolean {
@@ -6115,7 +6461,7 @@ export class HortaEngine {
       return false;
     }
     this.proerdPledged = true;
-    this.score += 10;
+    this.addScore(10);
     try {
       localStorage.setItem('horta_proerd_pledge', '1');
     } catch {
@@ -6251,18 +6597,21 @@ export class HortaEngine {
   }
 
   public triggerContextAction() {
-    if (this.currentContextAction) {
-      this.currentContextAction.run();
-    }
+    if (!this.currentContextAction) return;
+    const now = performance.now();
+    if (now - this.lastContextTriggerAt < 280) return;
+    this.lastContextTriggerAt = now;
+    this.currentContextAction.run();
   }
 
   public setExhibitionImage(id: string, dataUrl: string | null) {
-    this.world.updateExhibitionImage(id, dataUrl);
+    const resolved = !dataUrl || dataUrl === EXHIBITION_IMAGE_CLEARED ? null : dataUrl;
+    this.world.updateExhibitionImage(id, resolved);
   }
 
   public syncExhibitionImages(images: Record<string, string>) {
     this.world.exhibitionBoards.forEach((eb) => {
-      const url = images[eb.id];
+      const url = resolveExhibitionImage(eb.id, images);
       this.world.updateExhibitionImage(eb.id, url ? url : null);
     });
   }
@@ -6298,6 +6647,56 @@ export class HortaEngine {
       // Ignore
     }
     this.updateCamera();
+    this.emitHud();
+  }
+
+  public returnToStartScreen(clearAdmin = true) {
+    this.clearInputs(true);
+    this.exitPointerLock();
+    this.clearPresentationCamera();
+    this.tourTween = null;
+    this.isSitting = false;
+    this.reactionCamUntil = 0;
+    this.thirdPerson = false;
+    this.cameraLocked = false;
+    this.sprintHeld = false;
+    this.sprintToggled = false;
+    this.sprintingActive = false;
+    this.stamina = 100;
+    this.staminaExhausted = false;
+    this.jumpHeight = 0;
+    this.jumpVy = 0;
+    this.hasSpray = false;
+    this.proerdPledged = false;
+    this.resetGoldenSeeds(false);
+    try {
+      localStorage.removeItem('horta_proerd_pledge');
+    } catch {
+      // Ignore
+    }
+    this.resetVisitorProgress();
+    if (clearAdmin) {
+      this.isAdmin = false;
+    }
+    this.phase = 'start';
+    this.mode = 'o';
+    this.th = 0.6;
+    this.ph = 0.95;
+    this.d = 85;
+    this.tg.set(-15, 0, 22);
+    this.avatarFacingYaw = -Math.PI / 2;
+    this.prevEyeX = 14.5;
+    this.prevEyeZ = 57.5;
+    if (this.localAvatar) {
+      this.localAvatar.g.visible = false;
+      this.localAvatar.pose = 'none';
+      this.localAvatar.poseUntil = 0;
+    }
+    this.world.doors.forEach((d) => {
+      if (d.grp === 'rua') d.target = 0;
+    });
+    this.updateCamera();
+    this.callbacks.onPhaseChange?.('start');
     this.emitHud();
   }
 
@@ -6337,21 +6736,36 @@ export class HortaEngine {
     cv.removeEventListener('webglcontextlost', this.onContextLostBound);
     cv.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 
+    if (this.allMissionsTimer !== null) {
+      window.clearTimeout(this.allMissionsTimer);
+      this.allMissionsTimer = null;
+    }
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTexs = new Set<THREE.Texture>();
     this.world.scene.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
-      if (mesh.geometry) {
+      if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+        disposedGeos.add(mesh.geometry);
         mesh.geometry.dispose();
       }
       const mat = mesh.material;
       if (mat) {
         const mats = Array.isArray(mat) ? mat : [mat];
         mats.forEach((m) => {
+          if (disposedMats.has(m)) return;
+          disposedMats.add(m);
           const mapMat = m as THREE.MeshLambertMaterial | THREE.SpriteMaterial;
-          if (mapMat.map) mapMat.map.dispose();
+          if (mapMat.map && !disposedTexs.has(mapMat.map)) {
+            disposedTexs.add(mapMat.map);
+            mapMat.map.dispose();
+          }
           m.dispose();
         });
       }
     });
+    this.pickTargets = [];
 
     this.sprayMat.map?.dispose();
     this.sprayMat.dispose();

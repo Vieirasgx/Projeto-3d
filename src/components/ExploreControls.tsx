@@ -18,6 +18,7 @@ import {
   Eraser,
   Footprints,
   Hand,
+  Heart,
   Lock,
   Paintbrush,
   PenLine,
@@ -29,6 +30,7 @@ import {
   Sprout,
   ThumbsUp,
   TrendingUp,
+  Trophy,
   X,
 } from 'lucide-react';
 import {
@@ -44,6 +46,7 @@ import { SprayStudioBar } from './SprayStudioBar';
 interface ExploreControlsProps {
   visible: boolean;
   showTouchControls: boolean;
+  modalOpen?: boolean;
   contextAction: { kind: ProximityAction['kind']; label: string } | null;
   hasSpray: boolean;
   sprayActive: boolean;
@@ -119,6 +122,10 @@ function renderContextIcon(kind: ProximityAction['kind']) {
       return <PenLine className="w-4.5 h-4.5 shrink-0" />;
     case 'exhibition':
       return <BookOpen className="w-4.5 h-4.5 shrink-0" />;
+    case 'ranking':
+      return <Trophy className="w-4.5 h-4.5 shrink-0" />;
+    case 'teachers':
+      return <Heart className="w-4.5 h-4.5 shrink-0" />;
     case 'sit':
       return <Hand className="w-4.5 h-4.5 shrink-0" />;
     default:
@@ -146,6 +153,7 @@ function renderGestureIcon(pose: AvatarPose) {
 export function ExploreControls({
   visible,
   showTouchControls,
+  modalOpen = false,
   contextAction,
   hasSpray,
   sprayActive,
@@ -228,7 +236,9 @@ export function ExploreControls({
 
   const courtScore = activeCourt === 0 ? footballScores.quadra : footballScores.mini;
   const showContextPrompt =
-    Boolean(contextAction) && !(contextAction?.kind === 'ball' && nearbyBallDist !== null);
+    !modalOpen &&
+    Boolean(contextAction) &&
+    !(contextAction?.kind === 'ball' && nearbyBallDist !== null);
   const isProerdPrompt = contextAction?.kind === 'proerd';
 
   return (

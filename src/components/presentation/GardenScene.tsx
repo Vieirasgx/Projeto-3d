@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Eye, EyeOff, Sprout } from 'lucide-react';
 import { AnimatedText } from './AnimatedText';
 import { PhotoGallery } from './PhotoGallery';
-import type { EnvironmentSceneConfig } from './presentationConfig';
+import { ENVIRONMENT_SCENES, type EnvironmentSceneConfig } from './presentationConfig';
 
 interface GardenSceneProps {
   scene: EnvironmentSceneConfig;
@@ -14,9 +14,9 @@ interface GardenSceneProps {
 }
 
 /**
- * Garden presentation scene (Horta da Parte, Horta Principal & Horta da Parte de Cima).
- * Opens with an unobstructed live 3D camera flight, then animates both class
- * photographs (1º B Agro from the left, 1º A Agro from the right) side by side.
+ * Exterior/garden presentation scene (Casinha & Pneus, Horta Principal, Viveiros & Compostagem).
+ * Opens with an unobstructed live 3D camera flight, supports pure 3D narrative scenes without
+ * photo cards, and reveals the unified rotating carousel with an emotional quote on Horta Principal.
  */
 export function GardenScene({
   scene,
@@ -27,7 +27,9 @@ export function GardenScene({
   onButtonClick,
 }: GardenSceneProps) {
   const [hideOverlay, setHideOverlay] = useState(false);
-  const showPhotos = reducedMotion || elapsedMs >= scene.photoRevealMs;
+  const hasPhotos = scene.photos.length > 0;
+  const showPhotos = hasPhotos && (reducedMotion || elapsedMs >= scene.photoRevealMs);
+  const totalScenes = String(ENVIRONMENT_SCENES.length).padStart(2, '0');
 
   return (
     <div className="fixed inset-0 z-15 pointer-events-none flex flex-col justify-between pt-16 sm:pt-20 pb-24 sm:pb-28 px-4 sm:px-8 lg:px-12">
@@ -57,16 +59,20 @@ export function GardenScene({
               aria-hidden="true"
             />
             <span className="font-[var(--font-mono)] tabular-nums" style={{ color: scene.accentColor }}>
-              {scene.orderNumber} / 05
+              {scene.orderNumber} / {totalScenes}
             </span>
             <span aria-hidden="true" className="text-white/40">
               ·
             </span>
-            <span>Prática no campo · 3D ao vivo</span>
-            <span aria-hidden="true" className="text-white/40 hidden sm:inline">
-              ·
-            </span>
-            <span className="hidden sm:inline text-[#fde047]">{scene.turmaBadge}</span>
+            <span>{scene.headerTag}</span>
+            {scene.turmaBadge && (
+              <>
+                <span aria-hidden="true" className="text-white/40 hidden sm:inline">
+                  ·
+                </span>
+                <span className="hidden sm:inline text-[#fde047]">{scene.turmaBadge}</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -81,7 +87,7 @@ export function GardenScene({
           {hideOverlay ? (
             <>
               <Eye className="w-3.5 h-3.5 text-[#4ade80]" aria-hidden="true" />
-              <span>Mostrar fotos</span>
+              <span>{hasPhotos ? 'Mostrar fotos' : 'Mostrar texto'}</span>
             </>
           ) : (
             <>
@@ -92,11 +98,15 @@ export function GardenScene({
         </button>
       </div>
 
-      {/* Main stacked editorial composition so side-by-side dual photos shine cleanly */}
+      {/* Main stacked editorial composition */}
       {!hideOverlay && (
         <div className="max-w-6xl w-full mx-auto flex flex-col lg:flex-row lg:items-end justify-between gap-4 sm:gap-6 mt-auto overflow-y-auto max-h-[calc(100dvh-11.5rem)] pr-0.5">
           {/* Kinetic headline block */}
-          <div className="w-full lg:max-w-[440px] space-y-2 sm:space-y-2.5 text-left">
+          <div
+            className={`w-full space-y-2 sm:space-y-2.5 text-left ${
+              hasPhotos ? 'lg:max-w-[440px]' : 'lg:max-w-2xl'
+            }`}
+          >
             <AnimatedText
               key={`${scene.id}-punch`}
               text={scene.punchline}
@@ -156,6 +166,20 @@ export function GardenScene({
               style={{ textShadow: '0 2px 12px rgba(2, 8, 20, 0.95)' }}
             />
 
+            {scene.carouselQuote && showPhotos && (
+              <AnimatedText
+                key={`${scene.id}-carousel-quote`}
+                text={`“${scene.carouselQuote}”`}
+                animation="fade-in"
+                as="p"
+                delayMs={220}
+                paused={paused}
+                reducedMotion={reducedMotion}
+                className="text-xs sm:text-sm italic text-[#fde68a] leading-relaxed pt-1 [text-wrap:balance]"
+                style={{ textShadow: '0 2px 14px rgba(2, 8, 20, 0.96)' }}
+              />
+            )}
+
             {scene.environmentImage && (
               <div className="pt-1">
                 <img
@@ -169,18 +193,20 @@ export function GardenScene({
             )}
           </div>
 
-          {/* Dual side-by-side class photographs (1º B Agro + 1º A Agro) */}
-          <div className="w-full lg:flex-1 flex justify-start lg:justify-end">
-            <PhotoGallery
-              photos={scene.photos}
-              visible={showPhotos}
-              sceneId={scene.id}
-              paused={paused}
-              reducedMotion={reducedMotion}
-              onInspectChange={onInspectPhotoChange}
-              onPhotoClick={onButtonClick}
-            />
-          </div>
+          {/* Unified photo carousel / showcase when scene has photographs */}
+          {hasPhotos && (
+            <div className="w-full lg:flex-1 flex justify-start lg:justify-end">
+              <PhotoGallery
+                photos={scene.photos}
+                visible={showPhotos}
+                sceneId={scene.id}
+                paused={paused}
+                reducedMotion={reducedMotion}
+                onInspectChange={onInspectPhotoChange}
+                onPhotoClick={onButtonClick}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

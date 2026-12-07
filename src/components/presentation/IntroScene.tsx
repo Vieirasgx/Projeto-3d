@@ -31,55 +31,40 @@ export function IntroScene({
   onUnlockAudio,
   onLetterTick,
 }: IntroSceneProps) {
-  const showTitle = reducedMotion || elapsedMs >= 1050;
-  const settleTitle = !reducedMotion && elapsedMs >= 2050;
-  const showPrimaryLine = reducedMotion || elapsedMs >= 2350;
-  const showSecondaryLine = !reducedMotion ? elapsedMs >= 4950 : elapsedMs >= 3200;
-  const exiting = !reducedMotion && elapsedMs >= 7150;
-
-  // Dark veil opens smoothly after the light point bursts so the live 3D world gleams behind
-  const veilOpacity = reducedMotion
-    ? 0.56
-    : elapsedMs < 980
-      ? 0.98
-      : elapsedMs < 1850
-        ? 0.98 - ((elapsedMs - 980) / 870) * 0.44
-        : 0.54;
-
-  // Central growing point of light (0 -> 1.25s)
-  const lightProgress = Math.min(1, Math.max(0, elapsedMs / 1080));
-  const showLightOrb = !reducedMotion && elapsedMs < 1750;
-  const lightScale = 0.08 + Math.pow(lightProgress, 2.1) * 18;
-  const lightOpacity =
-    elapsedMs < 950
-      ? 0.25 + lightProgress * 0.75
-      : Math.max(0, 1 - (elapsedMs - 950) / 800);
+  const showTitle = reducedMotion || elapsedMs >= 680;
+  const settleTitle = !reducedMotion && elapsedMs >= 1520;
+  const showPrimaryLine = reducedMotion || elapsedMs >= 1720;
+  const showSecondaryLine = !reducedMotion ? elapsedMs >= 3520 : elapsedMs >= 2500;
+  const exiting = !reducedMotion && elapsedMs >= 5020;
 
   return (
     <div
-      className={`fixed inset-0 z-15 flex flex-col items-center justify-center px-5 sm:px-10 text-center pointer-events-none transition-opacity duration-500 ${
+      className={`fixed inset-0 z-15 flex flex-col items-center justify-center px-5 sm:px-10 text-center pointer-events-none transition-opacity duration-400 ${
         exiting ? 'opacity-0' : 'opacity-100'
       }`}
     >
-      {/* Dynamic dark cinema backdrop that softens as the 3D school shines through */}
-      <div
+      {/* GPU-composited dark cinema backdrop opening smoothly as the 3D school shines through */}
+      <motion.div
         aria-hidden="true"
-        className="absolute inset-0 transition-opacity duration-200"
+        initial={{ opacity: reducedMotion ? 0.54 : 0.96 }}
+        animate={{ opacity: 0.52 }}
+        transition={{ duration: reducedMotion ? 0 : 1.15, delay: reducedMotion ? 0 : 0.52, ease: [0.22, 1, 0.36, 1] }}
+        className="absolute inset-0 will-change-[opacity]"
         style={{
-          opacity: veilOpacity,
           background:
             'radial-gradient(circle at 50% 46%, rgba(10, 26, 46, 0.76) 0%, rgba(3, 8, 18, 0.96) 72%)',
         }}
       />
 
-      {/* Growing luminous point of light */}
-      {showLightOrb && (
-        <div
+      {/* GPU-composited growing luminous point of light (zero JS per-frame layout work) */}
+      {!reducedMotion && elapsedMs < 1350 && (
+        <motion.div
           aria-hidden="true"
-          className="absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full pointer-events-none"
+          initial={{ opacity: 0.25, scale: 0.1 }}
+          animate={{ opacity: [0.25, 1, 0], scale: [0.1, 14, 17] }}
+          transition={{ duration: 1.18, times: [0, 0.58, 1], ease: [0.22, 1, 0.36, 1] }}
+          className="absolute left-1/2 top-[46%] -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full pointer-events-none will-change-transform"
           style={{
-            opacity: lightOpacity,
-            transform: `scale(${lightScale.toFixed(3)})`,
             background:
               'radial-gradient(circle, rgba(255,255,255,1) 0%, rgba(254,240,138,0.92) 22%, rgba(74,222,128,0.52) 48%, rgba(56,189,248,0) 74%)',
           }}
@@ -189,7 +174,7 @@ export function IntroScene({
             className="pointer-events-auto mt-1 inline-flex items-center gap-2 px-4 py-2 min-h-[40px] rounded-full text-xs font-bold bg-[#0a1526]/92 text-[#fde047] border border-[#facc15]/55 hover:border-[#facc15] hover:bg-[#132642] shadow-lg transition-colors cursor-pointer"
           >
             <Volume2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Toque para ativar a música e os efeitos sonoros</span>
+            <span>Toque para ativar os efeitos sonoros</span>
           </button>
         )}
       </div>

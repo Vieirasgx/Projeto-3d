@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   Droplets,
+  Heart,
   ImagePlus,
   PenLine,
   Recycle,
@@ -13,18 +14,27 @@ import {
   Sprout,
   Star,
   Trash2,
+  Trophy,
+  UserRound,
   X,
 } from 'lucide-react';
 import {
   COMPOST_SORT_ITEMS,
   CompostSortItem,
+  DEFAULT_EXHIBITION_IMAGES,
+  EXHIBITION_IMAGE_CLEARED,
   EXHIBITION_PROJECTS,
   PLANTS,
   POIS,
   PROERD_STEPS,
   PROERD_THEMES,
   PROERD_TIPS,
+  TEACHER_TRIBUTES,
+  TEACHER_TRIBUTE_MESSAGE,
+  TEACHER_TRIBUTE_RESERVED_SLOTS,
+  TEACHER_TRIBUTE_TITLE,
   TOUR_STOPS,
+  resolveExhibitionImage,
 } from '../scene/data';
 
 export type ModalState =
@@ -34,6 +44,8 @@ export type ModalState =
   | { type: 'exhibition'; projectId: string }
   | { type: 'compost_challenge' }
   | { type: 'proerd'; pledged: boolean }
+  | { type: 'ranking' }
+  | { type: 'teachers' }
   | { type: 'certificate'; playerName: string; score: number; goals: number; stampsCount: number }
   | { type: 'tour_question'; stopIndex: number; tourPoints: number }
   | {
@@ -47,12 +59,22 @@ export type ModalState =
   | { type: 'explorer_done' }
   | null;
 
+interface RankingRow {
+  key?: string;
+  name: string;
+  color: string;
+  score: number;
+  goals?: number;
+}
+
 interface InfoModalProps {
   modal: ModalState;
   isAdmin?: boolean;
   exhibitionLikes?: Record<string, number>;
   exhibitionImages?: Record<string, string>;
   likedProjects?: string[];
+  rankingEntries?: RankingRow[];
+  currentPlayerName?: string;
   onClose: () => void;
   onAdoptTire: (index: number, name: string) => void;
   onWriteChalkboard: (text: string) => void;
@@ -102,6 +124,8 @@ export function InfoModal({
   exhibitionLikes = {},
   exhibitionImages = {},
   likedProjects = [],
+  rankingEntries = [],
+  currentPlayerName = '',
   onClose,
   onAdoptTire,
   onWriteChalkboard,
@@ -148,8 +172,28 @@ export function InfoModal({
 
   useEffect(() => {
     if (!modal) return;
+    const openedAt = performance.now();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if ((e.key === 'e' || e.key === 'E') && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (performance.now() - openedAt < 220) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -182,21 +226,25 @@ export function InfoModal({
   const modalEyebrow = modal
     ? modal.type === 'proerd'
       ? 'Espaço PROERD · Conscientização'
-      : modal.type === 'tire'
-        ? 'Horta de Pneus'
-        : modal.type === 'water_tower'
-          ? 'Irrigação Sustentável'
-          : modal.type === 'chalkboard'
-            ? 'Sala de Aula Interativa'
-            : modal.type === 'exhibition'
-              ? 'Galeria da Escola'
-              : modal.type === 'compost_challenge'
-                ? 'Atividade Prática'
-                : modal.type === 'certificate'
-                  ? 'Cultivando o Futuro'
-                  : modal.type === 'explorer_done'
-                    ? 'Passaporte Completo'
-                    : 'Quiz Educativo'
+      : modal.type === 'ranking'
+        ? 'Muro Leste · Pontuação Real'
+        : modal.type === 'teachers'
+          ? 'Espaço de Reconhecimento · Gratidão'
+          : modal.type === 'tire'
+            ? 'Horta de Pneus'
+            : modal.type === 'water_tower'
+              ? 'Irrigação Sustentável'
+              : modal.type === 'chalkboard'
+                ? 'Sala de Aula Interativa'
+                : modal.type === 'exhibition'
+                  ? 'Galeria da Escola'
+                  : modal.type === 'compost_challenge'
+                    ? 'Atividade Prática'
+                    : modal.type === 'certificate'
+                      ? 'Cultivando o Futuro'
+                      : modal.type === 'explorer_done'
+                        ? 'Passaporte Completo'
+                        : 'Quiz Educativo'
     : '';
 
   return (
@@ -223,7 +271,7 @@ export function InfoModal({
             exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.97 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
             className={`w-full ${
-              modal.type === 'proerd' ? 'max-w-xl' : 'max-w-lg'
+              modal.type === 'proerd' || modal.type === 'teachers' ? 'max-w-2xl' : 'max-w-lg'
             } max-h-[calc(100dvh-4.25rem)] overflow-y-auto bg-[#f5efe2] dark:bg-[#0b1b13] text-[#14251b] dark:text-[#f5efe2] border border-[#2d6a4f]/35 dark:border-[#d6ccb4]/35 rounded-2xl p-5 shadow-[0_24px_60px_rgba(3,10,6,0.72)]`}
           >
             {/* Header */}
@@ -251,6 +299,12 @@ export function InfoModal({
                   {modal.type === 'proerd' && (
                     <Shield className="w-5 h-5 text-[#b91c1c] dark:text-[#e9c46a] shrink-0" />
                   )}
+                  {modal.type === 'ranking' && (
+                    <Trophy className="w-5 h-5 text-[#b45309] dark:text-[#e9c46a] shrink-0" />
+                  )}
+                  {modal.type === 'teachers' && (
+                    <Heart className="w-5 h-5 text-[#2d6a4f] dark:text-[#e9c46a] shrink-0" />
+                  )}
                   {modal.type === 'certificate' && (
                     <Award className="w-5 h-5 text-[#b45309] dark:text-[#e9c46a] shrink-0" />
                   )}
@@ -261,7 +315,7 @@ export function InfoModal({
                         {modal.currentAdoption ? ` · ${modal.currentAdoption}` : ''}
                       </>
                     )}
-                    {modal.type === 'water_tower' && 'Torre de Água da Horta'}
+                    {modal.type === 'water_tower' && "Caixa d'Água da Horta"}
                     {modal.type === 'chalkboard' && 'Lousa da Sala de Aula'}
                     {modal.type === 'exhibition' &&
                       (exhibitionProject
@@ -269,6 +323,8 @@ export function InfoModal({
                         : 'Quadro na Parede')}
                     {modal.type === 'compost_challenge' && 'Desafio da Composteira'}
                     {modal.type === 'proerd' && 'Leão Daren · PROERD'}
+                    {modal.type === 'ranking' && 'Classificação Geral'}
+                    {modal.type === 'teachers' && TEACHER_TRIBUTE_TITLE}
                     {modal.type === 'certificate' && 'Certificado de Visitante'}
                     {modal.type === 'tour_question' &&
                       `Parada ${modal.stopIndex + 1}/${TOUR_STOPS.length}: ${TOUR_STOPS[modal.stopIndex].n}`}
@@ -426,7 +482,10 @@ export function InfoModal({
               (() => {
                 const alreadyLiked = likedProjects.includes(exhibitionProject.id);
                 const totalLikes = exhibitionLikes[exhibitionProject.id] ?? 0;
-                const currentImage = exhibitionImages[exhibitionProject.id] || '';
+                const currentImage = resolveExhibitionImage(exhibitionProject.id, exhibitionImages);
+                const isDefaultPhoto =
+                  Boolean(DEFAULT_EXHIBITION_IMAGES[exhibitionProject.id]) &&
+                  currentImage === DEFAULT_EXHIBITION_IMAGES[exhibitionProject.id];
                 const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
                   const file = e.target.files?.[0];
                   e.target.value = '';
@@ -445,9 +504,23 @@ export function InfoModal({
                       <div className="overflow-hidden rounded-xl border border-[#2d6a4f]/25 dark:border-[#d6ccb4]/25 bg-[#ebe4d3] dark:bg-[#08130d]">
                         <img
                           src={currentImage}
-                          alt={`Imagem do quadro da ${exhibitionProject.room}`}
-                          className="w-full max-h-64 object-contain"
+                          alt={
+                            isDefaultPhoto
+                              ? `${exhibitionProject.title} — ${exhibitionProject.authors}`
+                              : `Imagem do quadro da ${exhibitionProject.room}`
+                          }
+                          className="w-full max-h-72 object-contain"
                         />
+                        {isDefaultPhoto && (
+                          <div className="px-3.5 py-2 border-t border-[#2d6a4f]/15 dark:border-[#d6ccb4]/15 bg-[#f5efe2]/80 dark:bg-[#0d1f16]/90">
+                            <p className="text-xs font-bold text-[#14251b] dark:text-[#f5efe2]">
+                              {exhibitionProject.title}
+                            </p>
+                            <p className="text-[11px] text-[#3b5244] dark:text-[#a7b5ab]">
+                              {exhibitionProject.summary}
+                            </p>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div className="rounded-xl border border-dashed border-[#2d6a4f]/35 dark:border-[#d6ccb4]/30 bg-[#e7e0ce]/70 dark:bg-[#0d1f16] px-4 py-8 text-center space-y-1">
@@ -482,7 +555,14 @@ export function InfoModal({
                           {currentImage && (
                             <button
                               type="button"
-                              onClick={() => onSetExhibitionImage(exhibitionProject.id, '')}
+                              onClick={() =>
+                                onSetExhibitionImage(
+                                  exhibitionProject.id,
+                                  DEFAULT_EXHIBITION_IMAGES[exhibitionProject.id]
+                                    ? EXHIBITION_IMAGE_CLEARED
+                                    : ''
+                                )
+                              }
                               className="flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl text-xs font-semibold bg-[#fee2e2] dark:bg-[#3f1d1d] text-[#991b1b] dark:text-[#fecaca] hover:opacity-90 cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" aria-hidden="true" />
@@ -637,7 +717,7 @@ export function InfoModal({
             {modal.type === 'water_tower' && (
               <div className="mt-4 space-y-4 text-sm leading-relaxed">
                 <p className="text-[#273d30] dark:text-[#d8e1da]">
-                  A torre armazena a água usada para irrigar os canteiros da escola. Regar no início da manhã ou no fim da tarde reduz a evaporação e ajuda as plantas a aproveitarem melhor cada gota.
+                  A caixa d'água armazena a água usada para irrigar os canteiros da escola. Regar no início da manhã ou no fim da tarde reduz a evaporação e ajuda as plantas a aproveitarem melhor cada gota.
                 </p>
                 <button
                   type="button"
@@ -849,9 +929,208 @@ export function InfoModal({
               </div>
             )}
 
+            {/* Classificação Geral (Top 3 resumo + lista vertical rolável do 4º ao último) */}
+            {modal.type === 'ranking' && (() => {
+              const sorted = [...rankingEntries].sort(
+                (a, b) => b.score - a.score || (b.goals ?? 0) - (a.goals ?? 0)
+              );
+              const top3 = sorted.slice(0, 3);
+              const rest = sorted.slice(3);
+              const myNorm = currentPlayerName.trim().toLowerCase();
+              return (
+                <div className="mt-4 space-y-4">
+                  <p className="text-xs text-[#364d3f] dark:text-[#b7c4ba]">
+                    O pódio físico destaca os <strong>3 primeiros colocados</strong>. Abaixo está a tabela completa com atualização automática a partir da pontuação real de cada participante.
+                  </p>
+
+                  {/* Resumo compacto do Pódio Top 3 */}
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    {[1, 0, 2].map((rankIdx) => {
+                      const entry = top3[rankIdx];
+                      const isFirst = rankIdx === 0;
+                      const label = isFirst ? '1º lugar' : rankIdx === 1 ? '2º lugar' : '3º lugar';
+                      return (
+                        <div
+                          key={rankIdx}
+                          className={`rounded-xl p-2.5 border ${
+                            isFirst
+                              ? 'bg-[#f4e5b8] dark:bg-[#241e0d] border-[#c99c41]'
+                              : 'bg-[#ebe4d3] dark:bg-[#0d1f16] border-[#2d6a4f]/20 dark:border-[#d6ccb4]/20'
+                          }`}
+                        >
+                          <div
+                            className={`text-[10.5px] font-extrabold uppercase tracking-wider ${
+                              isFirst
+                                ? 'text-[#8a5a00] dark:text-[#e9c46a]'
+                                : 'text-[#486051] dark:text-[#9cb2a4]'
+                            }`}
+                          >
+                            {label}
+                          </div>
+                          {entry ? (
+                            <>
+                              <div className="mt-1.5 flex items-center justify-center gap-1.5">
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full shrink-0 border border-black/15 dark:border-white/25"
+                                  style={{ backgroundColor: entry.color || '#3b82f6' }}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate text-xs font-extrabold">{entry.name}</span>
+                              </div>
+                              <div className="mt-0.5 font-[var(--font-mono)] text-xs font-bold tabular-nums text-[#2d6a4f] dark:text-[#86efac]">
+                                {entry.score} pts
+                              </div>
+                            </>
+                          ) : (
+                            <div className="mt-2 text-xs opacity-50">Vaga livre</div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Tabela vertical rolável: 4º lugar até o último */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold uppercase tracking-wider text-[#2d6a4f] dark:text-[#e9c46a]">
+                        Do 4º lugar em diante
+                      </span>
+                      <span className="font-[var(--font-mono)] text-[11px] tabular-nums text-[#486051] dark:text-[#9cb2a4]">
+                        {sorted.length} participante{sorted.length === 1 ? '' : 's'}
+                      </span>
+                    </div>
+
+                    {rest.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-[#2d6a4f]/30 dark:border-[#d6ccb4]/25 bg-[#ebe4d3]/65 dark:bg-[#0d1f16] p-5 text-center text-xs text-[#486051] dark:text-[#9cb2a4]">
+                        Ainda não há participantes a partir do 4º lugar. Conforme mais visitantes jogarem e pontuarem, a lista aparecerá aqui com rolagem suave.
+                      </div>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto rounded-xl border border-[#2d6a4f]/22 dark:border-[#d6ccb4]/22 bg-[#ebe4d3]/60 dark:bg-[#08150e] p-1.5 space-y-1">
+                        {rest.map((entry, idx) => {
+                          const rank = idx + 4;
+                          const isMe = Boolean(myNorm) && entry.name.trim().toLowerCase() === myNorm;
+                          return (
+                            <div
+                              key={`${entry.key || entry.name}-${rank}`}
+                              className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm ${
+                                isMe
+                                  ? 'bg-[#2d6a4f]/20 dark:bg-[#193b2a] border border-[#2d6a4f]/45 dark:border-[#86efac]/50 font-bold'
+                                  : 'bg-[#f5efe2]/85 dark:bg-[#0e2218]'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="w-9 shrink-0 font-[var(--font-mono)] text-xs font-extrabold tabular-nums text-[#8a5a00] dark:text-[#e9c46a]">
+                                  {rank}º
+                                </span>
+                                <span
+                                  className="h-3 w-3 shrink-0 rounded-full border border-black/15 dark:border-white/25"
+                                  style={{ backgroundColor: entry.color || '#3b82f6' }}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate text-xs sm:text-sm font-semibold">
+                                  {entry.name}
+                                  {isMe ? ' (você)' : ''}
+                                </span>
+                              </div>
+                              <span className="shrink-0 font-[var(--font-mono)] text-xs sm:text-sm font-extrabold tabular-nums text-[#1f513b] dark:text-[#86efac]">
+                                {entry.score} pts
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold bg-[#2d6a4f] hover:bg-[#23543e] text-[#f5efe2] cursor-pointer"
+                    >
+                      Fechar
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Galeria de Homenagem aos Professores */}
+            {modal.type === 'teachers' && (
+              <div className="mt-4 space-y-4">
+                <blockquote className="rounded-xl border border-[#c99c41]/55 bg-[#ede3cc] dark:bg-[#10241a] p-4 sm:p-5 text-center">
+                  <p className="font-serif italic text-sm sm:text-base leading-relaxed text-[#1d2e24] dark:text-[#f5efe2]">
+                    “{TEACHER_TRIBUTE_MESSAGE}”
+                  </p>
+                  <footer className="mt-3 text-[11px] font-bold uppercase tracking-[0.14em] text-[#2d6a4f] dark:text-[#e9c46a]">
+                    1º A Agro · 1º B Agro · CEPI Polivalente Antônio Carlos Paniago
+                  </footer>
+                </blockquote>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {Array.from({ length: TEACHER_TRIBUTE_RESERVED_SLOTS }).map((_, idx) => {
+                    const t = TEACHER_TRIBUTES.find((item) => item.slotIndex === idx);
+                    const sideLabel = idx < 2 ? 'Lado esquerdo' : 'Lado direito';
+                    if (t) {
+                      return (
+                        <div
+                          key={t.id}
+                          className="rounded-xl border border-[#c99c41]/55 bg-[#ebe4d3] dark:bg-[#0d1f16] overflow-hidden flex flex-col shadow-sm"
+                        >
+                          <div className="aspect-[3/4] w-full bg-[#102118] overflow-hidden">
+                            <img
+                              src={t.photoUrl}
+                              alt={`Fotografia de ${t.name}`}
+                              className="w-full h-full object-cover object-top"
+                            />
+                          </div>
+                          <div className="px-2.5 py-2 text-center">
+                            <p className="font-bold text-sm leading-tight truncate text-[#14251b] dark:text-[#f5efe2]">
+                              {t.name}
+                            </p>
+                            {t.role && (
+                              <p className="text-[11px] font-semibold text-[#2d6a4f] dark:text-[#e9c46a] truncate mt-0.5">
+                                {t.role}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div
+                        key={`slot-${idx}`}
+                        className="rounded-xl border border-dashed border-[#c99c41]/55 bg-[#ebe4d3]/70 dark:bg-[#0d1f16]/80 p-3 flex flex-col items-center justify-center text-center gap-1.5 min-h-[180px]"
+                      >
+                        <UserRound className="w-7 h-7 text-[#8a6a2a] dark:text-[#e9c46a]/75" />
+                        <span className="text-xs font-bold">Moldura {idx + 1}</span>
+                        <span className="text-[10px] leading-tight text-[#4d6355] dark:text-[#8ea597]">
+                          {sideLabel} · Aguardando foto
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 min-h-[40px] rounded-xl text-xs font-bold bg-[#2d6a4f] hover:bg-[#23543e] text-[#f5efe2] cursor-pointer"
+                  >
+                    Fechar
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Subtle keyboard dismiss hint on desktop */}
             <div className="hidden sm:flex items-center justify-end gap-1.5 mt-4 pt-2.5 border-t border-[#2d6a4f]/12 dark:border-[#d6ccb4]/12 text-[10px] text-[#556b5d] dark:text-[#8ea094]">
               <span>Pressione</span>
+              <kbd className="px-1.5 py-0.5 rounded bg-black/8 dark:bg-[#08130d] border border-black/15 dark:border-[#d6ccb4]/20 font-[var(--font-mono)] font-bold">
+                E
+              </kbd>
+              <span>ou</span>
               <kbd className="px-1.5 py-0.5 rounded bg-black/8 dark:bg-[#08130d] border border-black/15 dark:border-[#d6ccb4]/20 font-[var(--font-mono)] font-bold">
                 ESC
               </kbd>

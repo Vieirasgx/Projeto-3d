@@ -2,11 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
+  Repeat,
   SkipForward,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { HortaEngine } from '../../scene/HortaEngine';
 import { sampleCameraTrack } from './CameraController';
@@ -31,11 +37,21 @@ interface PresentationManagerProps {
   active: boolean;
   engineRef: React.RefObject<HortaEngine | null>;
   initialMuted?: boolean;
+  /** Starts in continuous loop mode (replays automatically from Intro after Maquete). */
+  initialLoop?: boolean;
+  /** Reveals admin-only TV display controls (Loop, Tela cheia, Modo limpo). */
+  isAdmin?: boolean;
+  /** True when launched from the admin "Telão Pais" trigger over an active session. */
+  tvMode?: boolean;
   restoreRoofVisible: boolean;
   restoreSombriteVisible: boolean;
   restoreLabelsVisible: boolean;
+  /** Optional custom CTA label on the final maquette button (e.g. "ESCOLHER PERSONAGEM"). */
+  ctaLabel?: string;
   onComplete: () => void;
 }
+
+const FINAL_LOOP_HOLD_MS = 6200;
 
 function detectReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -59,12 +75,22 @@ export function PresentationManager({
   active,
   engineRef,
   initialMuted = false,
+  initialLoop = false,
+  isAdmin = false,
+  tvMode = false,
   restoreRoofVisible,
   restoreSombriteVisible,
   restoreLabelsVisible,
+  ctaLabel,
   onComplete,
 }: PresentationManagerProps) {
   const [sceneIdx, setSceneIdx] = useState(0);
+  const [loopCycle, setLoopCycle] = useState(0);
+  const [loopEnabled, setLoopEnabled] = useState(initialLoop);
+  const [controlsHidden, setControlsHidden] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
   const [elapsedMs, setElapsedMs] = useState(0);
   const [paused, setPaused] = useState(false);
   const [inspectingPhoto, setInspectingPhoto] = useState(false);
@@ -83,6 +109,7 @@ export function PresentationManager({
   const sceneIdxRef = useRef(0);
   const elapsedRef = useRef(0);
   const pausedRef = useRef(false);
+  const loopEnabledRef = useRef(initialLoop);
   const inspectingRef = useRef(false);
   const exitingRef = useRef(false);
   const firedBeatsRef = useRef<Set<string>>(new Set());
@@ -92,6 +119,7 @@ export function PresentationManager({
 
   sceneIdxRef.current = sceneIdx;
   pausedRef.current = paused;
+  loopEnabledRef.current = loopEnabled;
   inspectingRef.current = inspectingPhoto;
   exitingRef.current = exiting;
 
@@ -124,9 +152,26 @@ export function PresentationManager({
 
   const currentDurationMs = useMemo(() => {
     if (currentSceneId === 'intro') return INTRO_SCENE_CONFIG.durationMs;
-    if (currentSceneId === 'maquete') return FINAL_MAQUETTE_CONFIG.cameraDurationMs + 1000;
+    if (currentSceneId === 'maquete') {
+      return FINAL_MAQUETTE_CONFIG.cameraDurationMs + (loopEnabled ? FINAL_LOOP_HOLD_MS : 1000);
+    }
     return currentEnvScene?.durationMs ?? 9200;
-  }, [currentSceneId, currentEnvScene]);
+  }, [currentSceneId, currentEnvScene, loopEnabled]);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = document.documentElement;
+    if (!document.fullscreenElement) {
+      el.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
 
   const restoreEngineState = useCallback(() => {
     try {
@@ -198,12 +243,13 @@ export function PresentationManager({
   );
 
   const goToScene = useCallback(
-    (targetIdx: number, withTransition = true) => {
+    (targetIdx: number, withTransition = true, isLoopRestart = false) => {
       const clamped = Math.max(0, Math.min(SCENE_SEQUENCE.length - 1, targetIdx));
       const targetId = SCENE_SEQUENCE[clamped];
       const env = ENVIRONMENT_SCENES.find((s) => s.id === targetId);
-      const effect: TransitionEffectType =
-        targetId === 'maquete'
+      const effect: TransitionEffectType = isLoopRestart
+        ? 'cinematic-fade'
+        : targetId === 'maquete'
           ? 'cinematic-fade'
           : targetId === 'intro'
             ? 'soft-flash'
@@ -213,6 +259,9 @@ export function PresentationManager({
       elapsedRef.current = 0;
       setElapsedMs(0);
       setInspectingPhoto(false);
+      if (isLoopRestart) {
+        setLoopCycle((c) => c + 1);
+      }
       setSceneIdx(clamped);
       sceneIdxRef.current = clamped;
 
@@ -235,6 +284,10 @@ export function PresentationManager({
     setExiting(false);
     setPaused(false);
     setInspectingPhoto(false);
+    setControlsHidden(false);
+    setLoopEnabled(initialLoop);
+    loopEnabledRef.current = initialLoop;
+    setLoopCycle(0);
     setSceneIdx(0);
     sceneIdxRef.current = 0;
     elapsedRef.current = 0;
@@ -284,7 +337,14 @@ export function PresentationManager({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  // Keep audio manager synced with mute / volume / pause state
+  // Keep audio manager and initialLoop synced
+  useEffect(() => {
+    if (active) {
+      setLoopEnabled(initialLoop);
+      loopEnabledRef.current = initialLoop;
+    }
+  }, [active, initialLoop]);
+
   useEffect(() => {
     soundRef.current?.setMuted(muted);
   }, [muted]);
@@ -316,7 +376,7 @@ export function PresentationManager({
       lastTs = now;
       const dt = Math.min(0.08, Math.max(0, rawDt));
 
-      if (!pausedRef.current && !inspectingRef.current && !exitingRef.current) {
+      if (!document.hidden && !pausedRef.current && !inspectingRef.current && !exitingRef.current) {
         elapsedRef.current += dt * 1000;
         totalSecRef.current += dt;
 
@@ -353,7 +413,7 @@ export function PresentationManager({
               const env = ENVIRONMENT_SCENES.find((s) => s.id === id);
               if (env) {
                 const p = Math.min(1, ms / env.durationMs);
-                const breath = env.kind === 'classroom' ? 0.06 : 0.16;
+                const breath = env.kind === 'classroom' ? 0.035 : 0.14;
                 const pose = sampleCameraTrack(
                   env.cameraTrack,
                   p,
@@ -371,16 +431,16 @@ export function PresentationManager({
 
         // Synchronized sound & particle beats per scene
         if (id === 'intro') {
-          if (ms >= 60) {
+          if (ms >= 50) {
             fireOnce('intro-light', () => soundRef.current?.playLightGrow());
           }
-          if (ms >= 1060) {
+          if (ms >= 680) {
             fireOnce('intro-title', () => {
               soundRef.current?.playTitleReveal();
               setBurstSeq((b) => b + 1);
             });
           }
-          if (ms >= 4950) {
+          if (ms >= 3520) {
             fireOnce('intro-second', () => {
               soundRef.current?.playTitleImpact();
               setBurstSeq((b) => b + 1);
@@ -390,17 +450,23 @@ export function PresentationManager({
             goToScene(1, true);
           }
         } else if (id === 'maquete') {
-          if (ms >= 6400) {
+          if (ms >= 5000) {
             fireOnce('fin-w1', () => soundRef.current?.playFinaleWord(0));
           }
-          if (ms >= 7500) {
+          if (ms >= 5950) {
             fireOnce('fin-w2', () => soundRef.current?.playFinaleWord(1));
           }
-          if (ms >= 8650) {
+          if (ms >= 6900) {
             fireOnce('fin-w3', () => {
               soundRef.current?.playFinaleWord(2);
               setBurstSeq((b) => b + 1);
             });
+          }
+          if (
+            loopEnabledRef.current &&
+            ms >= FINAL_MAQUETTE_CONFIG.cameraDurationMs + FINAL_LOOP_HOLD_MS
+          ) {
+            goToScene(0, true, true);
           }
         } else {
           const env = ENVIRONMENT_SCENES.find((s) => s.id === id);
@@ -411,7 +477,7 @@ export function PresentationManager({
             if (env.kind === 'garden' && ms >= 420) {
               fireOnce(`${id}-leaves`, () => soundRef.current?.playNatureLeaves());
             }
-            if (ms >= env.photoRevealMs) {
+            if (env.photos.length > 0 && ms >= env.photoRevealMs) {
               fireOnce(`${id}-photo-a`, () => {
                 soundRef.current?.playPhotoPop(env.photos.length > 1 ? 'left' : 'center');
               });
@@ -428,8 +494,8 @@ export function PresentationManager({
           }
         }
 
-        // Throttle React elapsedMs state updates (~18fps) for super low overhead
-        if (now - lastUiSync >= 55) {
+        // Throttle React elapsedMs state updates (~11fps) while 3D camera stays smooth 60fps
+        if (now - lastUiSync >= 90) {
           lastUiSync = now;
           setElapsedMs(elapsedRef.current);
         }
@@ -452,6 +518,8 @@ export function PresentationManager({
         soundRef.current?.playButtonClick();
         if (sceneIdxRef.current < SCENE_SEQUENCE.length - 1) {
           goToScene(sceneIdxRef.current + 1, true);
+        } else if (loopEnabledRef.current) {
+          goToScene(0, true, true);
         } else {
           finishPresentation(true);
         }
@@ -460,14 +528,26 @@ export function PresentationManager({
         soundRef.current?.playButtonClick();
         if (sceneIdxRef.current > 0) {
           goToScene(sceneIdxRef.current - 1, true);
+        } else if (loopEnabledRef.current) {
+          goToScene(SCENE_SEQUENCE.length - 1, true);
         }
-      } else if (e.key === 'p' || e.key === 'P') {
+      } else if (e.key === 'p' || e.key === 'P' || (tvMode && e.code === 'Space')) {
         e.preventDefault();
         soundRef.current?.playButtonClick();
         setPaused((p) => !p);
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         setMuted((m) => !m);
+      } else if (isAdmin && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        soundRef.current?.playButtonClick();
+        setLoopEnabled((v) => !v);
+      } else if (isAdmin && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (isAdmin && (e.key === 'h' || e.key === 'H')) {
+        e.preventDefault();
+        setControlsHidden((v) => !v);
       } else if (e.key === 'Escape') {
         e.preventDefault();
         finishPresentation(false);
@@ -475,7 +555,7 @@ export function PresentationManager({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, finishPresentation, goToScene]);
+  }, [active, finishPresentation, goToScene, isAdmin, toggleFullscreen, tvMode]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (inspectingPhoto || e.touches.length !== 1) return;
@@ -525,10 +605,10 @@ export function PresentationManager({
 
   return (
     <section
-      aria-label="Apresentação animada do Horta Escolar 3D"
+      aria-label="Apresentação cinematográfica do Cultivando o Futuro"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className={`fixed inset-0 z-40 overflow-hidden select-none transition-opacity duration-500 ${
+      className={`fixed inset-0 ${tvMode ? 'z-[65]' : 'z-40'} overflow-hidden select-none transition-opacity duration-500 ${
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       } ${paused || inspectingPhoto ? 'pres-paused' : ''}`}
     >
@@ -541,9 +621,10 @@ export function PresentationManager({
         reducedMotion={reducedMotion}
       />
 
-      {/* Active Scene Content */}
+      {/* Active Scene Content (keyed by loopCycle so animations replay cleanly on every loop) */}
       {currentSceneId === 'intro' && (
         <IntroScene
+          key={`intro-${loopCycle}`}
           elapsedMs={elapsedMs}
           paused={paused}
           reducedMotion={reducedMotion}
@@ -556,7 +637,7 @@ export function PresentationManager({
 
       {currentEnvScene && currentEnvScene.kind === 'classroom' && (
         <ClassroomScene
-          key={currentEnvScene.id}
+          key={`${currentEnvScene.id}-${loopCycle}`}
           scene={currentEnvScene}
           elapsedMs={elapsedMs}
           paused={paused || inspectingPhoto}
@@ -569,7 +650,7 @@ export function PresentationManager({
 
       {currentEnvScene && currentEnvScene.kind === 'garden' && (
         <GardenScene
-          key={currentEnvScene.id}
+          key={`${currentEnvScene.id}-${loopCycle}`}
           scene={currentEnvScene}
           elapsedMs={elapsedMs}
           paused={paused || inspectingPhoto}
@@ -581,9 +662,12 @@ export function PresentationManager({
 
       {currentSceneId === 'maquete' && (
         <FinalModelScene
+          key={`maquete-${loopCycle}`}
           elapsedMs={elapsedMs}
           paused={paused}
           reducedMotion={reducedMotion}
+          hideCta={loopEnabled && tvMode}
+          ctaLabel={ctaLabel}
           onEnterGame={() => finishPresentation(true)}
           onButtonClick={handleButtonSound}
         />
@@ -596,32 +680,52 @@ export function PresentationManager({
         reducedMotion={reducedMotion}
       />
 
-      {/* Discreet Top Step Progress Indicator */}
-      <ProgressIndicator
-        currentSceneId={currentSceneId}
-        sceneProgress={sceneProgress}
-        onJumpToScene={(idx) => {
-          handleButtonSound();
-          goToScene(idx, true);
-        }}
-        onFinishToGame={() => finishPresentation(true)}
-      />
+      {/* Discreet Top Step Progress Indicator (hidden in clean TV mode) */}
+      {!controlsHidden && (
+        <ProgressIndicator
+          currentSceneId={currentSceneId}
+          sceneProgress={sceneProgress}
+          onJumpToScene={(idx) => {
+            handleButtonSound();
+            goToScene(idx, true);
+          }}
+          onFinishToGame={() => finishPresentation(true)}
+        />
+      )}
 
-      {/* Discreet Bottom Control Dock (Voltar · Pausar · Próximo · Som/Volume · Pular) */}
+      {/* Discreet Bottom Control Dock (Voltar · Pausar · Próximo · [Admin: Loop · TV · Tela cheia] · Som · Pular/Sair) */}
+      {controlsHidden ? (
+        <div className="fixed bottom-[max(0.65rem,env(safe-area-inset-bottom))] right-[max(0.75rem,env(safe-area-inset-right))] z-25">
+          <button
+            type="button"
+            onClick={() => setControlsHidden(false)}
+            aria-label="Mostrar controles da apresentação"
+            title="Mostrar controles (H)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-bold bg-[#060f1d]/75 border border-[#7dd3fc]/30 text-[#e0f2fe]/85 hover:text-white hover:border-[#38bdf8] cursor-pointer transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Controles (H)</span>
+          </button>
+        </div>
+      ) : (
       <div className="fixed bottom-[max(0.65rem,env(safe-area-inset-bottom))] inset-x-2 sm:inset-x-4 z-25 flex justify-center pointer-events-none">
         <div className="pointer-events-auto relative flex items-center gap-1 sm:gap-1.5 bg-[#060f1d]/92 border border-[#7dd3fc]/36 rounded-full px-2 sm:px-2.5 py-1.5 shadow-[0_10px_30px_rgba(2,8,20,0.72)] max-w-full">
           {/* Voltar */}
           <button
             type="button"
-            disabled={isFirst}
+            disabled={isFirst && !loopEnabled}
             onClick={() => {
               handleButtonSound();
-              goToScene(sceneIdx - 1, true);
+              if (isFirst && loopEnabled) {
+                goToScene(SCENE_SEQUENCE.length - 1, true);
+              } else {
+                goToScene(sceneIdx - 1, true);
+              }
             }}
             aria-label="Cena anterior"
             title="Voltar (seta esquerda)"
             className={`inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 min-h-[40px] rounded-full text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-              isFirst
+              isFirst && !loopEnabled
                 ? 'text-white/30 cursor-not-allowed'
                 : 'text-[#e0f2fe] hover:bg-white/10 hover:text-white cursor-pointer'
             }`}
@@ -662,20 +766,80 @@ export function PresentationManager({
           <button
             type="button"
             onClick={() => {
-              if (isLast) {
+              if (isLast && loopEnabled) {
+                handleButtonSound();
+                goToScene(0, true, true);
+              } else if (isLast) {
                 finishPresentation(true);
               } else {
                 handleButtonSound();
                 goToScene(sceneIdx + 1, true);
               }
             }}
-            aria-label={isLast ? 'Entrar no mundo 3D' : 'Próxima cena'}
-            title={isLast ? 'Entrar no jogo' : 'Próximo (seta direita)'}
+            aria-label={isLast && !loopEnabled ? 'Entrar no mundo 3D' : 'Próxima cena'}
+            title={
+              isLast && loopEnabled
+                ? 'Voltar ao início (seta direita)'
+                : isLast
+                  ? 'Entrar no jogo'
+                  : 'Próximo (seta direita)'
+            }
             className="inline-flex items-center justify-center gap-1 px-2.5 sm:px-3 min-h-[40px] rounded-full text-xs font-bold text-[#e0f2fe] hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
-            <span className="hidden sm:inline">{isLast ? 'Entrar' : 'Próximo'}</span>
+            <span className="hidden sm:inline">
+              {isLast && !loopEnabled ? 'Entrar' : 'Próximo'}
+            </span>
             <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
           </button>
+
+          {/* Controles exclusivos de administrador para o Telão dos Pais */}
+          {isAdmin && (
+            <>
+              <span aria-hidden="true" className="w-px h-5 bg-white/15 mx-0.5 shrink-0" />
+              <button
+                type="button"
+                onClick={() => {
+                  handleButtonSound();
+                  setLoopEnabled((v) => !v);
+                }}
+                aria-label={loopEnabled ? 'Desativar loop' : 'Ativar loop contínuo'}
+                aria-pressed={loopEnabled}
+                title={loopEnabled ? 'Loop contínuo ativo (L)' : 'Ativar loop contínuo (L)'}
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[40px] rounded-full text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  loopEnabled
+                    ? 'bg-[#166534] text-[#dcfce7] border-[#4ade80]/70'
+                    : 'bg-[#0f213b] text-[#e0f2fe] border-[#7dd3fc]/30 hover:border-[#4ade80]/60'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">{loopEnabled ? 'Loop ativo' : 'Loop'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setControlsHidden(true)}
+                aria-label="Ocultar barra para modo TV"
+                title="Modo limpo para TV (H)"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[#e0f2fe] hover:bg-white/10 hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                <EyeOff className="w-4 h-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+                title={isFullscreen ? 'Sair da tela cheia (F)' : 'Tela cheia (F)'}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-[#e0f2fe] hover:bg-white/10 hover:text-white transition-colors cursor-pointer shrink-0"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+            </>
+          )}
 
           <span aria-hidden="true" className="w-px h-5 bg-white/15 mx-0.5 shrink-0" />
 
@@ -752,18 +916,29 @@ export function PresentationManager({
 
           <span aria-hidden="true" className="w-px h-5 bg-white/15 mx-0.5 shrink-0" />
 
-          {/* Pular apresentação */}
+          {/* Pular apresentação / Sair do Telão */}
           <button
             type="button"
             onClick={() => finishPresentation(false)}
             className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 min-h-[40px] rounded-full text-xs font-extrabold bg-gradient-to-b from-[#38bdf8] to-[#0284c7] text-[#041221] hover:brightness-110 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
           >
-            <span>Pular</span>
-            <span className="hidden sm:inline">apresentação</span>
-            <SkipForward className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {tvMode ? (
+              <>
+                <X className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Sair</span>
+                <span className="hidden sm:inline">do telão</span>
+              </>
+            ) : (
+              <>
+                <span>Pular</span>
+                <span className="hidden sm:inline">apresentação</span>
+                <SkipForward className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </>
+            )}
           </button>
         </div>
       </div>
+      )}
 
       {/* Exit dark veil for silky fade into the game */}
       <div

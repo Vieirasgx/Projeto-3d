@@ -14,6 +14,8 @@ import {
   SkyPreset,
   SprayStroke,
 } from './data';
+import { RadioStateSnapshot } from '../shared/radioCatalog';
+import { RadioStationEngine } from '../shared/radioEngine';
 
 export interface MultiplayerSnapshot {
   connected: boolean;
@@ -28,6 +30,7 @@ export interface MultiplayerSnapshot {
   exhibitionImages: Record<string, string>;
   adoptions: Record<string, string>;
   adminWorld: AdminWorldState;
+  radio: RadioStateSnapshot;
   chat: ChatMessage[];
 }
 
@@ -92,6 +95,9 @@ export interface MultiplayerHandlers {
   onAdminResetSeeds?: () => void;
   onFootballScoresSync?: (scores: FootballScores) => void;
   onExhibitionImagesSync?: (images: Record<string, string>) => void;
+  onRadioState?: (radio: RadioStateSnapshot) => void;
+  onRadioDenied?: (error: string) => void;
+  onRadioError?: (error: string) => void;
 }
 
 const DEFAULT_ADMIN_WORLD: AdminWorldState = {
@@ -128,12 +134,14 @@ export class MultiplayerClient {
   private exhibitionLikes: Record<string, number> = {
     'proj-pneus': 0,
     'proj-compostagem': 0,
+    'proj-sala1-3': 0,
+    'proj-sala1-4': 0,
     'proj-irrigacao': 0,
-    'proj-sombrite': 0,
   };
   private exhibitionImages: Record<string, string> = {};
   private adoptions: Record<string, string> = {};
   private adminWorld: AdminWorldState = { ...DEFAULT_ADMIN_WORLD };
+  private radio: RadioStateSnapshot = new RadioStationEngine().getSnapshot();
   private chat: ChatMessage[] = [];
 
   constructor(
@@ -238,6 +246,10 @@ export class MultiplayerClient {
         if (msg.exhibitionImages && typeof msg.exhibitionImages === 'object') {
           this.exhibitionImages = msg.exhibitionImages as Record<string, string>;
           this.handlers.onExhibitionImagesSync?.(this.exhibitionImages);
+        }
+        if (msg.radio && typeof msg.radio === 'object') {
+          this.radio = msg.radio as RadioStateSnapshot;
+          this.handlers.onRadioState?.(this.radio);
         }
         this.emitSnapshot();
         break;
@@ -595,6 +607,29 @@ export class MultiplayerClient {
         this.emitSnapshot();
         break;
       }
+
+      case 'radio:state': {
+        if (msg.radio && typeof msg.radio === 'object') {
+          this.radio = msg.radio as RadioStateSnapshot;
+          this.handlers.onRadioState?.(this.radio);
+          this.emitSnapshot();
+        }
+        break;
+      }
+
+      case 'radio:denied': {
+        this.handlers.onRadioDenied?.(
+          String(msg.error || 'Apenas administradores podem controlar a CULTIVANDO FM.')
+        );
+        break;
+      }
+
+      case 'radio:error': {
+        this.handlers.onRadioError?.(
+          String(msg.error || 'Não foi possível concluir a ação na rádio.')
+        );
+        break;
+      }
     }
   }
 
@@ -618,6 +653,7 @@ export class MultiplayerClient {
       exhibitionImages: this.exhibitionImages,
       adoptions: this.adoptions,
       adminWorld: this.adminWorld,
+      radio: this.radio,
       chat: this.chat,
     });
   }
@@ -725,6 +761,22 @@ export class MultiplayerClient {
 
   public sendAdminSky(skyPreset: SkyPreset) {
     this.sendAdminAction('sky', { skyPreset });
+  }
+
+  public sendRadioAction(action: string, payload: Record<string, unknown> = {}) {
+    this.send({ type: 'radio:action', action, ...payload });
+  }
+
+  public sendRadioTrackEnded(trackId: string) {
+    this.send({ type: 'radio:track_ended', trackId });
+  }
+
+  public sendRadioReportDuration(trackId: string, durationMs: number) {
+    this.send({ type: 'radio:report_duration', trackId, durationMs });
+  }
+
+  public requestRadioSync() {
+    this.send({ type: 'radio:request_sync' });
   }
 
   public sendRingBell() {

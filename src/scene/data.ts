@@ -86,18 +86,18 @@ export type AdminTestId =
   | 'tp_nicho_corredor'
   | 'tp_fundos_salas'
   | 'tp_coordenacao'
+  | 'tp_professores'
   | 'add_points_50'
   | 'collect_all_seeds'
   | 'grant_spray';
 
-export type RoomMusicSource = 'spotify' | 'youtube' | 'audio';
+export type RoomMusicSource = 'youtube' | 'audio';
 
 export interface RoomMusicState {
   id: string;
   source: RoomMusicSource;
   title: string;
   subtitle: string;
-  embedType?: SpotifyEmbedType;
   mediaId?: string;
   audioUrl?: string;
   artworkUrl?: string;
@@ -254,396 +254,6 @@ export const FOOTBALL_POSITIONS: {
  */
 export const PROERD_AREA_POS = { x: -10.5, z: 21.5 } as const;
 
-export type SpotifyCategory = 'mpb' | 'rock' | 'sertanejo' | 'virais';
-export type SpotifyEmbedType = 'playlist' | 'artist' | 'track' | 'album';
-
-export interface SpotifyStation {
-  id: string;
-  label: string;
-  subtitle: string;
-  category: SpotifyCategory;
-  embedType: SpotifyEmbedType;
-  spotifyId: string;
-  tag?: string;
-}
-
-export const SPOTIFY_CATEGORIES: { id: SpotifyCategory; label: string }[] = [
-  { id: 'mpb', label: 'MPB' },
-  { id: 'rock', label: 'Rock' },
-  { id: 'sertanejo', label: 'Sertanejo' },
-  { id: 'virais', label: 'Virais BR' },
-];
-
-// Todos os IDs verificados ao vivo via Spotify oEmbed oficial
-export const SPOTIFY_STATIONS: SpotifyStation[] = [
-  // ---- MPB (Ênfase) ----
-  {
-    id: 'mpb-melhor',
-    label: 'O Melhor da MPB',
-    subtitle: 'Playlist oficial Spotify · Clássicos e sucessos',
-    category: 'mpb',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX9FSYmdU9mbT',
-    tag: 'Oficial',
-  },
-  {
-    id: 'mpb-caetano',
-    label: 'Caetano Veloso',
-    subtitle: 'Top músicas · Clássicos atemporais da MPB',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '7HGNYPmbDrMkylWqeFCOIQ',
-    tag: 'Clássico',
-  },
-  {
-    id: 'mpb-gil',
-    label: 'Gilberto Gil',
-    subtitle: 'Top músicas · MPB, Tropicália e violão',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '7oEkUINVIj1Nr3Wnj8tzqr',
-    tag: 'Clássico',
-  },
-  {
-    id: 'mpb-seujorge',
-    label: 'Seu Jorge',
-    subtitle: 'Top músicas · MPB, samba-rock e hits',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '0i1s9WcIu0PrUvHzALgofo',
-    tag: 'Viral',
-  },
-  {
-    id: 'mpb-anavitoria',
-    label: 'ANAVITÓRIA',
-    subtitle: 'Top músicas · Nova MPB acústica e pop',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '1sPg5EHuQXTMElpZ4iUgXe',
-    tag: 'Nova MPB',
-  },
-  {
-    id: 'mpb-lagum',
-    label: 'Lagum',
-    subtitle: 'Top músicas · Nova MPB e groove leve',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '5D56dZmhE9DgT01XixdHiD',
-    tag: 'Nova MPB',
-  },
-  {
-    id: 'mpb-loshermanos',
-    label: 'Los Hermanos',
-    subtitle: 'Top músicas · MPB e indie brasileiro',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '7Brxri4l1ATShikyHXsEr6',
-    tag: 'MPB Indie',
-  },
-  {
-    id: 'mpb-joaogilberto',
-    label: 'João Gilberto',
-    subtitle: 'Top músicas · Bossa Nova clássica',
-    category: 'mpb',
-    embedType: 'artist',
-    spotifyId: '77ZUbcdoU5KCPHNUl8bgQy',
-    tag: 'Bossa Nova',
-  },
-
-  // ---- Rock Nacional & Internacional (Ênfase) ----
-  {
-    id: 'rock-legiao',
-    label: 'Legião Urbana',
-    subtitle: 'Top músicas · Hinos do Rock Nacional',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '6tw6EpC9RgmSRZiZg0n22t',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-cbjr',
-    label: 'Charlie Brown Jr.',
-    subtitle: 'Top músicas · Rock Brasil viral na escola',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '1on7ZQ2pvgeQF4vmIA09x5',
-    tag: 'Viral BR',
-  },
-  {
-    id: 'rock-skank',
-    label: 'Skank',
-    subtitle: 'Top músicas · Pop Rock brasileiro',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '4C4kpaAdp6aKSkguw40SsU',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-capital',
-    label: 'Capital Inicial',
-    subtitle: 'Top músicas · Clássicos do Rock Brasil',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '4Z0yuwHVJBROVZqFpTIr0d',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-pitty',
-    label: 'Pitty',
-    subtitle: 'Top músicas · Rock Nacional marcante',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '2dmQ0vMD3THLMcz7DsvfaT',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-nxzero',
-    label: 'NX Zero',
-    subtitle: 'Top músicas · Rock Brasil anos 2000',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '1A3dFCPF68vh5lyxzBqLUH',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-cpm22',
-    label: 'CPM 22',
-    subtitle: 'Top músicas · Punk & Rock Nacional',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '2Jw4Lrfjnyv2QsDoBgnrAP',
-    tag: 'Nacional',
-  },
-  {
-    id: 'rock-classics',
-    label: 'Rock Classics',
-    subtitle: 'Playlist oficial Spotify · Maiores lendas',
-    category: 'rock',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DWXRqgorJj26U',
-    tag: 'Oficial',
-  },
-  {
-    id: 'rock-90s',
-    label: '90s Rock Anthems',
-    subtitle: 'Playlist oficial Spotify · Hinos dos anos 90',
-    category: 'rock',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX1rVvRgjX59F',
-    tag: 'Oficial',
-  },
-  {
-    id: 'rock-00s',
-    label: '00s Rock Anthems',
-    subtitle: 'Playlist oficial Spotify · Hinos dos anos 2000',
-    category: 'rock',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX3oM43CtKnRV',
-    tag: 'Oficial',
-  },
-  {
-    id: 'rock-linkinpark',
-    label: 'Linkin Park',
-    subtitle: 'Top músicas · Rock internacional viral',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '6XyY86QOPPrYVGvF9ch6wz',
-    tag: 'Inter',
-  },
-  {
-    id: 'rock-queen',
-    label: 'Queen',
-    subtitle: 'Top músicas · Clássicos mundiais',
-    category: 'rock',
-    embedType: 'artist',
-    spotifyId: '1dfeR4HaWDbWqFHLkxsg1d',
-    tag: 'Inter',
-  },
-
-  // ---- Sertanejo (Universitário & Raiz — Ênfase) ----
-  {
-    id: 'sert-esquenta',
-    label: 'Esquenta Sertanejo',
-    subtitle: 'Playlist oficial Spotify · Hits do momento',
-    category: 'sertanejo',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DXdSjVZQzv2tl',
-    tag: 'Oficial',
-  },
-  {
-    id: 'sert-marilia',
-    label: 'Marília Mendonça',
-    subtitle: 'Top músicas · Maiores sucessos do Brasil',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '1yR65psqiazQpeM79CcGh8',
-    tag: 'Clássico',
-  },
-  {
-    id: 'sert-henrique',
-    label: 'Henrique & Juliano',
-    subtitle: 'Top músicas · Sertanejo em alta no Spotify',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '3p7PcrEHaaKLJnPUGOtRlT',
-    tag: 'Top BR',
-  },
-  {
-    id: 'sert-jorgemateus',
-    label: 'Jorge & Mateus',
-    subtitle: 'Top músicas · Sertanejo universitário',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '1elUiq4X7pxej6FRlrEzjM',
-    tag: 'Top BR',
-  },
-  {
-    id: 'sert-zeneto',
-    label: 'Zé Neto & Cristiano',
-    subtitle: 'Top músicas · Sucessos para cantar junto',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '487N2T9nIPEHrlTZLL3SQs',
-    tag: 'Universitário',
-  },
-  {
-    id: 'sert-gusttavo',
-    label: 'Gusttavo Lima',
-    subtitle: 'Top músicas · Hits e boteco',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '7MiDcPa6UiV3In7lIM71IN',
-    tag: 'Universitário',
-  },
-  {
-    id: 'sert-luan',
-    label: 'Luan Santana',
-    subtitle: 'Top músicas · Sertanejo pop e romântico',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '3qvcCP2J0fWi0m0uQDUf6r',
-    tag: 'Romântico',
-  },
-  {
-    id: 'sert-chitaozinho',
-    label: 'Chitãozinho & Xororó',
-    subtitle: 'Top músicas · Modão e sertanejo raiz',
-    category: 'sertanejo',
-    embedType: 'artist',
-    spotifyId: '7gfkYbxpguEc9bm6m8TpAr',
-    tag: 'Modão Raiz',
-  },
-
-  // ---- Virais Brasil & Mundo ----
-  {
-    id: 'vir-top50br',
-    label: 'Top 50 - Brasil',
-    subtitle: 'Parada oficial · As 50 mais tocadas hoje',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZEVXbMXbN3EUUhlg',
-    tag: 'Top 50',
-  },
-  {
-    id: 'vir-topbrasil',
-    label: 'Top Brasil',
-    subtitle: 'Playlist oficial · Principais hits do país',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX0FOF1IUWK1W',
-    tag: 'Oficial',
-  },
-  {
-    id: 'vir-popbrasil',
-    label: 'Pop Brasil',
-    subtitle: 'Playlist oficial · Pop nacional viral',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DWVLcZxJO5zyf',
-    tag: 'Pop BR',
-  },
-  {
-    id: 'vir-sextou',
-    label: 'Sextou',
-    subtitle: 'Playlist oficial · Energia e animação BR',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX8mBRYewE6or',
-    tag: 'Animada',
-  },
-  {
-    id: 'vir-popleve',
-    label: 'Pop Leve',
-    subtitle: 'Playlist oficial · Acústico e bom astral',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DX8mWv7JDZ0Ht',
-    tag: 'Leve',
-  },
-  {
-    id: 'vir-todaystop',
-    label: "Today's Top Hits",
-    subtitle: 'Playlist oficial · Maiores virais globais',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZF1DXcBWIGoYBM5M',
-    tag: 'Global',
-  },
-  {
-    id: 'vir-top50global',
-    label: 'Top 50 - Global',
-    subtitle: 'Parada oficial · Mais tocadas no mundo',
-    category: 'virais',
-    embedType: 'playlist',
-    spotifyId: '37i9dQZEVXbMDoHDwVN2tF',
-    tag: 'Global',
-  },
-  {
-    id: 'vir-robertocarlos',
-    label: 'Roberto Carlos',
-    subtitle: 'Top músicas · Clássicos brasileiros',
-    category: 'virais',
-    embedType: 'artist',
-    spotifyId: '7fAKtXSdNInWAIf0jVUz65',
-    tag: 'Clássico',
-  },
-];
-
-export function parseSpotifyUrl(
-  raw: string
-): { embedType: SpotifyEmbedType; spotifyId: string } | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  // Support Spotify URIs: spotify:track:22chars
-  const uriMatch = /^spotify:(track|playlist|album|artist):([a-zA-Z0-9]{22})$/.exec(trimmed);
-  if (uriMatch) {
-    return {
-      embedType: uriMatch[1] as SpotifyEmbedType,
-      spotifyId: uriMatch[2],
-    };
-  }
-
-  try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const parsed = new URL(withProto);
-    if (parsed.hostname !== 'open.spotify.com' && parsed.hostname !== 'play.spotify.com') {
-      return null;
-    }
-    const pathMatch =
-      /^\/(?:embed\/)?(?:intl-[a-z-]+\/)?(track|playlist|album|artist)\/([a-zA-Z0-9]{22})(?:\/|$)/.exec(
-        parsed.pathname
-      );
-    if (!pathMatch) return null;
-    return {
-      embedType: pathMatch[1] as SpotifyEmbedType,
-      spotifyId: pathMatch[2],
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function parseYouTubeUrl(raw: string): { videoId: string } | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -676,21 +286,16 @@ export function parseYouTubeUrl(raw: string): { videoId: string } | null {
   }
 }
 
-export function isTrustedPreviewAudioUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:') return false;
-    return u.hostname === 'audio-ssl.itunes.apple.com' || /^audio-ssl\.itunes\.apple\.com$/i.test(u.hostname);
-  } catch {
-    return false;
-  }
+/** Legacy 30-second preview audio URLs are disabled by CULTIVANDO FM full-length policy. */
+export function isTrustedPreviewAudioUrl(_raw: string): boolean {
+  return false;
 }
 
 export function isTrustedArtworkUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
     if (u.protocol !== 'https:') return false;
-    return /^is\d+-ssl\.mzstatic\.com$/i.test(u.hostname) || u.hostname === 'i.ytimg.com';
+    return u.hostname === 'i.ytimg.com';
   } catch {
     return false;
   }
@@ -801,62 +406,99 @@ export const MISSIONS_LIST: MissionSpec[] = [
   },
 ];
 
+export const EXHIBITION_IMAGE_CLEARED = '__cleared__';
+
+/**
+ * Default real photographs pre-framed inside Sala 1 (1º B Agro) and Sala 2 (1º A Agro).
+ */
+export const DEFAULT_EXHIBITION_IMAGES: Record<string, string> = {
+  'proj-pneus': '/assets/aistudio/IMG-20261205-WA0069_00bd6deb.jpg',
+  'proj-compostagem': '/assets/aistudio/IMG-20261205-WA0068_c77a140b.jpg',
+  'proj-sala1-3': '/assets/aistudio/IMG-20261205-WA0077_553072df.jpg',
+  'proj-sala1-4': '/assets/aistudio/IMG-20261205-WA0083_f83b6766.jpg',
+  'proj-irrigacao': '/assets/aistudio/IMG-20261205-WA0048_ca43ac9c.jpg',
+};
+
+export function resolveExhibitionImage(
+  id: string,
+  overrides?: Record<string, string>
+): string {
+  const val = overrides?.[id];
+  if (val === EXHIBITION_IMAGE_CLEARED) return '';
+  if (typeof val === 'string' && val.length > 0) return val;
+  return DEFAULT_EXHIBITION_IMAGES[id] ?? '';
+}
+
 export const EXHIBITION_PROJECTS: ExhibitionProject[] = [
   {
     id: 'proj-pneus',
-    room: 'Sala 1',
-    title: 'Horta Vertical e Canteiros em Pneus',
-    authors: 'Turma 7º Ano A · Ciências',
+    room: 'Sala 1 · 1º B Agro',
+    title: 'Plantio das Mudas na Horta',
+    authors: 'Turma 1º B Agro',
     summary:
-      'Reaproveitamento de pneus usados como canteiros individuais com drenagem no fundo e controle de umidade.',
+      'Alunos do 1º B Agro plantando mudinhas de alface no canteiro e regando os pneus reutilizados da horta escolar.',
     details: [
-      'Cada pneu comporta cerca de 346 litros de substrato preparado.',
-      'Os furos na base evitam o acúmulo de água e a proliferação de insetos.',
-      'Reduz o descarte irregular e ensina medição geométrica na prática.',
+      'Trabalho coletivo de transplante das mudas com espaçamento adequado.',
+      'Rega cuidadosa nos canteiros em pneus logo após o plantio.',
+      'Integração prática entre teoria em sala e manejo sustentável no campo.',
     ],
     accentColor: '#3f7a2a',
   },
   {
     id: 'proj-compostagem',
-    room: 'Sala 1',
-    title: 'Compostagem Escolar e Solo Vivo',
-    authors: 'Turma 8º Ano B · Biologia',
+    room: 'Sala 1 · 1º B Agro',
+    title: 'Equipe e Ferramentas na Horta',
+    authors: 'Turma 1º B Agro',
     summary:
-      'Transformação de folhas secas e restos vegetais da merenda em adubo orgânico rico para os canteiros.',
+      'Estudantes do 1º B Agro reunidos com ferramentas e carrinho de mão durante a preparação e limpeza dos canteiros.',
     details: [
-      'Alternância entre material seco (folhas e serragem) e material úmido.',
-      'Reduz o lixo orgânico escolar e elimina a necessidade de fertilizantes químicos.',
-      'O composto pronto escurece, perde odor forte e nutre as raízes.',
+      'Preparação do solo, capina e organização dos caminhos da horta.',
+      'Transporte de folhas secas e adubo orgânico com o carrinho de mão.',
+      'Parceria e responsabilidade compartilhada no cuidado diário do espaço.',
     ],
     accentColor: '#8a5a2b',
   },
   {
-    id: 'proj-irrigacao',
-    room: 'Sala 2',
-    title: 'Torre de Água e Rega Inteligente',
-    authors: 'Turma 9º Ano A · Geografia & Física',
+    id: 'proj-sala1-3',
+    room: 'Sala 1 · 1º B Agro',
+    title: 'Colheita em Equipe na Horta',
+    authors: 'Turma 1º B Agro',
     summary:
-      'Uso da gravidade a partir da torre central para distribuir água pelos canteiros nos horários de menor evaporação.',
+      'Professora e estudante do 1º B Agro reunidos na horta sob a tela sombrite com a bacia de colheita, enquanto a turma cuida dos canteiros.',
     details: [
-      'Regas no início da manhã ou fim da tarde economizam até 35% de água.',
-      'A cobertura morta de palha mantém o solo fresco por mais tempo.',
-      'Tubulação aparente ajuda os alunos a entender pressão e vazão.',
+      'Acompanhamento próximo da professora durante a colheita das hortaliças.',
+      'Trabalho coletivo nos canteiros protegidos por sombrite.',
+      'Valorização do esforço diário desde o plantio até a colheita.',
     ],
-    accentColor: '#2f6fa8',
+    accentColor: '#2d6a4f',
   },
   {
-    id: 'proj-sombrite',
-    room: 'Sala 2',
-    title: 'Microclima sob Tela Sombrite',
-    authors: 'Turma 6º Ano C · Projeto Horta',
+    id: 'proj-sala1-4',
+    room: 'Sala 1 · 1º B Agro',
+    title: 'Colheita de Couve Fresca',
+    authors: 'Turma 1º B Agro',
     summary:
-      'Comparação do desenvolvimento de alface e couve em áreas protegidas por sombrite contra radiação solar intensa.',
+      'Estudante do 1º B Agro exibindo folhas frescas de couve recém-colhidas diretamente dos canteiros da horta escolar.',
     details: [
-      'A tela filtra o excesso de sol mantendo a passagem de vento e chuva.',
-      'Folhas crescem mais macias e sofrem menos estresse térmico no verão.',
-      'Protege as mudas jovens logo após o transplante.',
+      'Alimentos saudáveis cultivados sem agrotóxicos pelos próprios alunos.',
+      'Canteiros integrados aos pneus reutilizados ao redor da horta.',
+      'Resultado prático do cuidado constante com o solo e a irrigação.',
     ],
-    accentColor: '#6b4a8c',
+    accentColor: '#3f7a2a',
+  },
+  {
+    id: 'proj-irrigacao',
+    room: 'Sala 2 · 1º A Agro',
+    title: 'União das Turmas e Maquete do Projeto',
+    authors: 'Turmas 1º A Agro e 1º B Agro',
+    summary:
+      'Estudantes e professoras reunidos em sala ao redor da maquete física do projeto Cultivando o Futuro, celebrando o trabalho conjunto.',
+    details: [
+      'Parceria entre as turmas 1º A Agro e 1º B Agro no planejamento e execução.',
+      'Construção da maquete representando a horta, a caixa d\'água e a escola.',
+      'União, criatividade e dedicação compartilhadas em cada etapa.',
+    ],
+    accentColor: '#2f6fa8',
   },
 ];
 
@@ -950,14 +592,14 @@ export const PLANTS: PlantSpec[] = [
 export const SHOWCASE_SPACES: ShowcaseSpace[] = [
   {
     id: 'horta-principal',
-    title: 'Horta Principal & Composteira',
+    title: 'Horta & Composteira',
     areaLabel: '5 Canteiros + Compostagem',
     description:
       'Espaço central de cultivo com alface, couve, cebolinha, tomate, ervas e estação de compostagem escolar que transforma folhas em adubo.',
     highlights: [
       'Canteiros elevados com cobertura de palha',
       'Estação de compostagem interativa ao lado dos canteiros',
-      'Irrigação conectada à torre de água',
+      "Irrigação conectada à caixa d'água",
     ],
     camera: { t: [4.6, 0.5, -5.6], dd: 22, th: 0.55, ph: 0.95 },
     walkSpawn: [5.5, 2.2],
@@ -978,7 +620,7 @@ export const SHOWCASE_SPACES: ShowcaseSpace[] = [
   },
   {
     id: 'torre-agua',
-    title: 'Torre de Água e Irrigação',
+    title: "Caixa d'Água e Irrigação",
     areaLabel: 'Abastecimento da Horta',
     description:
       'Reservatório central responsável pela distribuição de água para os canteiros e torneiras externas, permitindo o manejo consciente da rega pelos alunos.',
@@ -1074,6 +716,20 @@ export const SHOWCASE_SPACES: ShowcaseSpace[] = [
     camera: { t: [-52.0, 1.4, 2.2], dd: 18, th: -0.95, ph: 1.05 },
     walkSpawn: [-46.4, 1.2],
   },
+  {
+    id: 'galeria-professores',
+    title: 'Homenagem aos Professores',
+    areaLabel: 'Muro Leste · Galeria e Reconhecimento',
+    description:
+      'Espaço dedicado à homenagem especial às professoras Adriana, Manuela, Joyce e a todos os educadores que ensinaram, orientaram e acreditaram nas turmas ao longo do ano.',
+    highlights: [
+      'Molduras 3D com fotografias reais e homenagens aos professores',
+      'Placa central de gratidão ao lado da circulação principal do pátio',
+      'Integrado ao Pódio 3D e à classificação geral dos participantes',
+    ],
+    camera: { t: [18.2, 1.85, 29.8], dd: 10.8, th: -1.57, ph: 1.42 },
+    walkSpawn: [11.4, 29.8],
+  },
 ];
 
 export const TOUR_STOPS: TourStop[] = [
@@ -1123,7 +779,7 @@ export const TOUR_STOPS: TourStop[] = [
     e: 'O telhado de metal em duas águas escoa a chuva e dá sombra.',
   },
   {
-    n: 'Torre de água',
+    n: "Caixa d'água",
     t: [6, 5, 7],
     dd: 26,
     th: 2.4,
@@ -1152,11 +808,11 @@ export const TOUR_STOPS: TourStop[] = [
 
 export const POIS: PoiSpec[] = [
   { name: 'Horta de pneus', x: -19, z: -11, radius: 8 },
-  { name: 'Horta principal', x: 4.6, z: -6, radius: 9 },
+  { name: 'Horta', x: 4.6, z: -6, radius: 9 },
   { name: 'Quadra coberta', x: -6, z: -32, radius: 12 },
   { name: 'Mini quadra', x: -36.5, z: -33, radius: 7 },
   { name: 'Horta com sombrite', x: -45.7, z: -38.5, radius: 6 },
-  { name: 'Torre de água', x: 6, z: 7, radius: 5 },
+  { name: "Caixa d'água", x: 6, z: 7, radius: 5 },
   { name: 'Escola', x: -24, z: 0, radius: 13 },
   { name: 'Espaço PROERD', x: -10.5, z: 21.5, radius: 6 },
   { name: 'Portão da rua', x: 16, z: 57.5, radius: 6 },
@@ -1177,3 +833,281 @@ export const DOOR_LABELS: Record<
   azul: { name: 'Portão azul', openLabel: 'aberto', closedLabel: 'fechado' },
   esc: { name: 'Portas da escola', openLabel: 'abertas', closedLabel: 'fechadas' },
 };
+
+// Coordenadas reais do Espaço de Reconhecimento ao longo do muro leste (x = 19)
+export const RECOGNITION_AREA_POS = {
+  podium: { x: 18.25, z: 44.5 },
+  rankingBoard: { x: 18.42, z: 39.2 },
+  teacherGallery: { x: 17.6, z: 29.8 },
+} as const;
+
+export interface GpsTargetSpec {
+  id: string;
+  label: string;
+  shortLabel: string;
+  area: string;
+  x: number;
+  z: number;
+  arriveRadius: number;
+  accent: string;
+}
+
+export interface IntroMissionStep extends GpsTargetSpec {
+  stepNumber: number;
+  purpose: string;
+  travelHint: string;
+  arriveHint: string;
+  visitReward: number;
+  activityReward: number;
+  question: string;
+  options: [string, string, string];
+  correctIndex: 0 | 1 | 2;
+  explanation: string;
+}
+
+export const GPS_INTRO_OPENING_MESSAGE =
+  'Vamos conhecer os espaços onde tudo acontece! Siga as setinhas no chão até sua primeira parada.';
+
+export const GPS_INTRO_COMPLETE_MESSAGE =
+  'Você já conhece os principais espaços do nosso projeto! Agora o mundo está aberto para você explorar.';
+
+export const INTRO_TOUR_STEPS: IntroMissionStep[] = [
+  {
+    id: 'sala-1',
+    stepNumber: 1,
+    label: 'Sala 1 · 1º B Agro',
+    shortLabel: 'Sala 1',
+    area: 'Bloco das Salas',
+    x: -23.5,
+    z: -5.2,
+    arriveRadius: 5.4,
+    accent: '#86efac',
+    purpose:
+      'Espaço de aprendizagem e exposição dos trabalhos da turma 1º B Agro, com quadros de fotos reais e lousa interativa.',
+    travelHint: 'Entre pela porta azul da escola e siga as setinhas no chão até a Sala 1 (1º B Agro).',
+    arriveHint: 'Você chegou à Sala 1! Explore os quadros na parede ou responda à atividade rápida.',
+    visitReward: 5,
+    activityReward: 5,
+    question: 'Qual é o papel dos painéis de fotos e da lousa nesta sala?',
+    options: [
+      'Registrar e apresentar à comunidade os trabalhos reais da turma',
+      'Substituir o cuidado prático com o solo na horta',
+      'Guardar ferramentas pesadas de construção',
+    ],
+    correctIndex: 0,
+    explanation:
+      'A sala une teoria e prática: os quadros mostram o trabalho real realizado pelos alunos e aproximam famílias e visitantes do projeto.',
+  },
+  {
+    id: 'sala-2',
+    stepNumber: 2,
+    label: 'Sala 2 · 1º A Agro',
+    shortLabel: 'Sala 2',
+    area: 'Bloco das Salas',
+    x: -23.5,
+    z: 6.3,
+    arriveRadius: 5.4,
+    accent: '#7dd3fc',
+    purpose:
+      'Sala dedicada ao planejamento e às atividades da turma 1º A Agro, trabalhando em união com o 1º B Agro no projeto.',
+    travelHint: 'Atravesse o corredor interno até a Sala 2 (1º A Agro).',
+    arriveHint: 'Você chegou à Sala 2! Observe o espaço e complete a pergunta rápida.',
+    visitReward: 5,
+    activityReward: 5,
+    question: 'Por que a união entre o 1º A Agro e o 1º B Agro fortalece o projeto?',
+    options: [
+      'Permite dividir tarefas, trocar aprendizados e cuidar melhor dos espaços',
+      'Evita que os estudantes precisem planejar o plantio',
+      'Serve apenas para deixar as salas fechadas',
+    ],
+    correctIndex: 0,
+    explanation:
+      'Quando as duas turmas trabalham juntas, o planejamento, o plantio e a manutenção da horta avançam com mais responsabilidade e cuidado.',
+  },
+  {
+    id: 'horta-principal',
+    stepNumber: 3,
+    label: 'Horta',
+    shortLabel: 'Horta',
+    area: 'Área de Cultivo',
+    x: 4.6,
+    z: -6.2,
+    arriveRadius: 7.4,
+    accent: '#4ade80',
+    purpose:
+      'Canteiros de cultivo onde os estudantes preparam o solo, plantam mudas, regam e acompanham o desenvolvimento das hortaliças.',
+    travelHint: 'Saia para o pátio externo e siga as setinhas no chão até a Horta.',
+    arriveHint: 'Chegou à Horta! Aperte E para regar os canteiros ou conclua a pergunta.',
+    visitReward: 5,
+    activityReward: 5,
+    question: 'Qual é o melhor horário para regar as hortaliças na horta?',
+    options: [
+      'Ao meio-dia, com o sol mais forte',
+      'De manhã cedo ou no fim da tarde',
+      'Somente quando as folhas já estiverem secas',
+    ],
+    correctIndex: 1,
+    explanation:
+      'Regar de manhã cedo ou no fim da tarde reduz a evaporação e ajuda a planta a aproveitar melhor a água.',
+  },
+  {
+    id: 'viveiros',
+    stepNumber: 4,
+    label: 'Viveiros, Água e Compostagem',
+    shortLabel: 'Viveiros',
+    area: 'Sustentabilidade e Apoio',
+    x: 9.8,
+    z: 5.4,
+    arriveRadius: 6.4,
+    accent: '#e9c46a',
+    purpose:
+      "Área de apoio sustentável com a caixa d'água para irrigação e a composteira que transforma restos orgânicos em adubo.",
+    travelHint: "Siga as setinhas no chão ao lado da horta até a caixa d'água e a composteira.",
+    arriveHint: "Última parada! Interaja com a composteira ou caixa d'água e finalize a atividade.",
+    visitReward: 5,
+    activityReward: 5,
+    question: 'O que a composteira escolar produz a partir de restos orgânicos?',
+    options: [
+      'Adubo rico em nutrientes para fortalecer o solo',
+      'Plástico reciclado para embalagens',
+      'Água salgada para limpeza',
+    ],
+    correctIndex: 0,
+    explanation:
+      'A compostagem reaproveita folhas secas e restos vegetais, devolvendo nutrientes ao solo e reduzindo o desperdício.',
+  },
+];
+
+export const GPS_WAYPOINTS: GpsTargetSpec[] = [
+  ...INTRO_TOUR_STEPS.map(({ id, label, shortLabel, area, x, z, arriveRadius, accent }) => ({
+    id,
+    label,
+    shortLabel,
+    area,
+    x,
+    z,
+    arriveRadius,
+    accent,
+  })),
+  {
+    id: 'horta-pneus',
+    label: 'Horta de Pneus',
+    shortLabel: 'Pneus',
+    area: 'Reaproveitamento',
+    x: -19,
+    z: -11,
+    arriveRadius: 6.2,
+    accent: '#86efac',
+  },
+  {
+    id: 'horta-sombrite',
+    label: 'Horta com Sombrite',
+    shortLabel: 'Sombrite',
+    area: 'Cultivo Protegido',
+    x: -45.7,
+    z: -38.5,
+    arriveRadius: 6.0,
+    accent: '#4ade80',
+  },
+  {
+    id: 'espaco-proerd',
+    label: 'Espaço PROERD · Leão Daren',
+    shortLabel: 'PROERD',
+    area: 'Pátio Central',
+    x: PROERD_AREA_POS.x,
+    z: PROERD_AREA_POS.z,
+    arriveRadius: 5.2,
+    accent: '#facc15',
+  },
+  {
+    id: 'quadra-coberta',
+    label: 'Quadra Coberta',
+    shortLabel: 'Quadra',
+    area: 'Esporte e Lazer',
+    x: -6,
+    z: -32,
+    arriveRadius: 8.5,
+    accent: '#7dd3fc',
+  },
+  {
+    id: 'podio-ranking',
+    label: 'Pódio e Classificação Geral',
+    shortLabel: 'Pódio',
+    area: 'Muro Leste',
+    x: 16.4,
+    z: 41.8,
+    arriveRadius: 5.5,
+    accent: '#e9c46a',
+  },
+  {
+    id: 'galeria-professores',
+    label: 'Homenagem aos Professores',
+    shortLabel: 'Professores',
+    area: 'Muro Leste',
+    x: 15.2,
+    z: 29.8,
+    arriveRadius: 5.5,
+    accent: '#f5d0a9',
+  },
+];
+
+// Homenagem oficial aos professores com fotografias reais.
+// Posições: 0 e 1 = lado esquerdo da placa central; 2 e 3 = lado direito.
+export interface TeacherTributeSpec {
+  id: string;
+  slotIndex: 0 | 1 | 2 | 3;
+  name: string;
+  role?: string;
+  photoUrl: string;
+  shirtColor: string;
+  hairColor: string;
+  skinTone: string;
+  gender: AvatarGender;
+  wavePhaseOffset?: number;
+}
+
+export const TEACHER_TRIBUTE_TITLE = 'NOSSA HOMENAGEM A QUEM NOS ENSINOU';
+
+export const TEACHER_TRIBUTE_MESSAGE =
+  'Por trás de cada aprendizado, cada conquista e cada passo dessa caminhada, estiveram pessoas que acreditaram em nós. Aos nossos professores, que compartilharam conosco este ano, ensinaram, orientaram e fizeram parte da nossa história, deixamos nossa gratidão. Esta conquista também tem um pouco de vocês.';
+
+export const TEACHER_TRIBUTE_RESERVED_SLOTS = 4;
+
+export const TEACHER_TRIBUTES: TeacherTributeSpec[] = [
+  {
+    id: 'prof-adriana',
+    slotIndex: 0, // Lado esquerdo (moldura 1 — ao lado dela fica o espaço 2 vazio)
+    name: 'Adriana',
+    role: 'Professora',
+    photoUrl: '/assets/aistudio/file_00000000b868820e8b399738f47b1578_ce2a7d2d.png',
+    shirtColor: '#f3ece2',
+    hairColor: '#2c1e18',
+    skinTone: '#e2a984',
+    gender: 'feminino',
+    wavePhaseOffset: 0,
+  },
+  {
+    id: 'prof-manuela',
+    slotIndex: 2, // Lado direito (moldura 3)
+    name: 'Manuela',
+    role: 'Professora',
+    photoUrl: '/assets/aistudio/file_000000000fb4820e8bd2d120a7d45397_bd7bbeb2.png',
+    shirtColor: '#11161d',
+    hairColor: '#7a684b',
+    skinTone: '#e5b18e',
+    gender: 'feminino',
+    wavePhaseOffset: 1.4,
+  },
+  {
+    id: 'prof-joyce',
+    slotIndex: 3, // Lado direito (moldura 4)
+    name: 'Joyce',
+    role: 'Professora',
+    photoUrl: '/assets/aistudio/file_00000000afa0820e922931b548db1630_d85b8c4e.png',
+    shirtColor: '#c8a986',
+    hairColor: '#1f1916',
+    skinTone: '#d99e78',
+    gender: 'feminino',
+    wavePhaseOffset: 2.6,
+  },
+];

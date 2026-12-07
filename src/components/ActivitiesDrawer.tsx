@@ -16,6 +16,7 @@ import {
   Link2,
   LogIn,
   LogOut,
+  MonitorPlay,
   Paintbrush,
   Palette,
   Radio,
@@ -96,6 +97,8 @@ interface ActivitiesDrawerProps {
   onStopRoomMusic?: () => void;
   onExpandRoomMusic?: () => void;
   onOpenAdminMusic?: () => void;
+  onOpenParentsShowcase?: () => void;
+  onEndSession?: () => void;
   requestedTab?: DrawerTab | null;
   requestedSettingsCategory?: SettingsCategory | null;
   onClearRequestedTab?: () => void;
@@ -157,6 +160,8 @@ export function ActivitiesDrawer({
   onStopRoomMusic,
   onExpandRoomMusic,
   onOpenAdminMusic,
+  onOpenParentsShowcase,
+  onEndSession,
   requestedTab,
   requestedSettingsCategory,
   onClearRequestedTab,
@@ -186,8 +191,12 @@ export function ActivitiesDrawer({
   const [tab, setTab] = useState<DrawerTab>('jogos');
   const [settingsCat, setSettingsCat] = useState<SettingsCategory>('audio');
   const [chatText, setChatText] = useState('');
+  const [confirmEndSession, setConfirmEndSession] = useState(false);
 
   useEffect(() => {
+    if (!open) {
+      setConfirmEndSession(false);
+    }
     if (open && (requestedTab || requestedSettingsCategory)) {
       if (requestedTab) setTab(requestedTab);
       if (requestedSettingsCategory) setSettingsCat(requestedSettingsCategory);
@@ -200,6 +209,7 @@ export function ActivitiesDrawer({
   const sortedPlayers = [...mp.players].sort((a, b) => b.score - a.score || b.goals - a.goals);
   const mergedPodium = mergePodiumRankings(cloudPodiumEntries || [], mp.players);
   const top3 = mergedPodium.slice(0, 3);
+  const from4th = mergedPodium.slice(3);
   const allMissionsDone = hud.missions.length >= MISSIONS_LIST.length;
   const isCustomColor = !AVATAR_COLORS.some(
     (c) => c.toLowerCase() === playerColor.toLowerCase()
@@ -349,6 +359,72 @@ export function ActivitiesDrawer({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Classificação geral rolável (4º lugar em diante) — dados reais */}
+              <div className="rounded-xl bg-[#0d1f16] border border-[#d6ccb4]/20 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold uppercase tracking-wider text-[#b7c4ba]">
+                    Classificação geral (4º em diante)
+                  </span>
+                  <span className="font-[var(--font-mono)] text-[10px] text-[#86efac] tabular-nums">
+                    {mergedPodium.length} total
+                  </span>
+                </div>
+                {from4th.length === 0 ? (
+                  <p className="text-[11px] text-[#8ba193] py-1">
+                    Nenhum participante a partir do 4º lugar ainda. Novos jogadores aparecem aqui automaticamente.
+                  </p>
+                ) : (
+                  <div className="max-h-40 overflow-y-auto pr-1 space-y-1">
+                    {from4th.map((p, idx) => {
+                      const rank = idx + 4;
+                      const isMe =
+                        p.name.trim().toLowerCase() === playerName.trim().toLowerCase();
+                      return (
+                        <div
+                          key={`${p.key || p.name}-${rank}`}
+                          className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-xs ${
+                            isMe
+                              ? 'bg-[#2d6a4f]/35 border border-[#86efac]/45 text-[#f5efe2]'
+                              : 'bg-[#08130d]/70 text-[#e6e0d0]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-7 shrink-0 font-[var(--font-mono)] font-bold text-[#e9c46a] tabular-nums">
+                              {rank}º
+                            </span>
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                              style={{ backgroundColor: p.color || '#3b82f6' }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate font-semibold">
+                              {p.name}
+                              {isMe ? ' (você)' : ''}
+                            </span>
+                          </div>
+                          <span className="shrink-0 font-[var(--font-mono)] font-bold text-[#86efac] tabular-nums">
+                            {p.score} pts
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onTeleport(13.2, 29.8);
+                    onClose();
+                  }}
+                  className="text-xs font-bold text-[#e9c46a] hover:underline cursor-pointer"
+                >
+                  Ir para a Homenagem aos Professores →
+                </button>
               </div>
             </section>
 
@@ -1071,6 +1147,26 @@ export function ActivitiesDrawer({
               </div>
             )}
 
+            {/* Atalho exclusivo de administrador para abrir o Telão de Apresentação dos Pais */}
+            {hud.isAdmin && onOpenParentsShowcase && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenParentsShowcase();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-extrabold bg-[#1c2b17] text-[#f5efe2] border border-[#e9c46a]/65 hover:bg-[#24381e] transition-colors cursor-pointer text-left"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <MonitorPlay className="w-4 h-4 text-[#e9c46a] shrink-0" />
+                  <span className="truncate">Apresentação em loop (Telão Pais)</span>
+                </span>
+                <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-md bg-[#e9c46a] text-[#102117] shrink-0">
+                  ADM
+                </span>
+              </button>
+            )}
+
             {/* Atalho exclusivo de administrador para colocar música por link */}
             {hud.isAdmin && onOpenAdminMusic && (
               <button
@@ -1093,6 +1189,48 @@ export function ActivitiesDrawer({
           </section>
         )}
       </div>
+
+      {/* Persistent Footer: End Session & Return to Start Screen */}
+      {onEndSession && (
+        <div className="px-4 py-3 border-t border-[#d6ccb4]/18 bg-[#09160f]">
+          {confirmEndSession ? (
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold text-[#f5efe2] leading-snug">
+                Encerrar atividade e voltar para a tela inicial?
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmEndSession(false);
+                    onEndSession();
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-extrabold bg-[#991b1b] hover:bg-[#b91c1c] text-[#fef2f2] border border-[#fca5a5]/45 cursor-pointer transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Confirmar saída</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmEndSession(false)}
+                  className="py-2 px-3 rounded-xl text-xs font-semibold bg-[#13291e] hover:bg-[#1a3728] text-[#d9e5dc] border border-[#d6ccb4]/24 cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmEndSession(true)}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3.5 rounded-xl text-xs font-extrabold bg-[#19231d] hover:bg-[#3f1616] text-[#fecaca] border border-[#fca5a5]/35 hover:border-[#fca5a5]/65 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Terminar Sessão</span>
+            </button>
+          )}
+        </div>
+      )}
     </aside>
   );
 }

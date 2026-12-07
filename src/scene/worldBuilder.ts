@@ -1,11 +1,17 @@
 import * as THREE from 'three';
 import {
+  DEFAULT_EXHIBITION_IMAGES,
   DoorGroup,
   EXHIBITION_PROJECTS,
   GOLDEN_SEEDS,
   PLANTS,
   PROERD_AREA_POS,
   PlantSpec,
+  RECOGNITION_AREA_POS,
+  TEACHER_TRIBUTES,
+  TEACHER_TRIBUTE_MESSAGE,
+  TEACHER_TRIBUTE_RESERVED_SLOTS,
+  TEACHER_TRIBUTE_TITLE,
 } from './data';
 
 export interface Collider {
@@ -85,7 +91,9 @@ export interface ProximityAction {
     | 'exhibition'
     | 'bell'
     | 'sit'
-    | 'proerd';
+    | 'proerd'
+    | 'ranking'
+    | 'teachers';
   label: () => string;
   run: () => void;
   sp?: THREE.Sprite;
@@ -155,6 +163,17 @@ export interface WorldRefs {
   updateChalkboardText: (text: string) => void;
   updateExhibitionImage: (id: string, dataUrl: string | null) => void;
   updatePodium: (top3: PodiumEntryVisual[]) => void;
+  updateRankingBoard: (entriesFrom4th: PodiumEntryVisual[], totalCount: number) => void;
+  rankingBoardHit: THREE.Mesh;
+  teacherGalleryHit: THREE.Mesh;
+  gpsTrail: Array<{
+    g: THREE.Group;
+    mat: THREE.MeshBasicMaterial;
+    tipMat: THREE.MeshBasicMaterial;
+    rimMat: THREE.MeshBasicMaterial;
+  }>;
+  gpsBeacon: THREE.Group;
+  teacherWaveTargets: Array<{ armPivot: THREE.Object3D; phase: number }>;
   compostPos: { x: number; z: number };
   bellPos: { x: number; z: number };
   bellPivot: THREE.Group;
@@ -440,13 +459,13 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     return d;
   }
 
-  // Horizon ground extension so world blends naturally into fog
+  // Horizon ground extension raised flush below playable slabs (-0.025) so map edges never show a cliff drop
   const outerGround = new THREE.Mesh(
-    new THREE.PlaneGeometry(420, 420),
+    new THREE.PlaneGeometry(460, 460),
     new THREE.MeshLambertMaterial({ color: 0x629640 })
   );
   outerGround.rotation.x = -Math.PI / 2;
-  outerGround.position.set(-15, -0.34, 8);
+  outerGround.position.set(-15, -0.025, 8);
   outerGround.receiveShadow = true;
   outerGround.userData.keep = true;
   S.add(outerGround);
@@ -490,7 +509,69 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     side: THREE.DoubleSide,
   });
 
-  function win(x: number, z: number, f: 'x' | 'z', w: number, outOffset = 0) {
+  // Textura procedural de cortina fechada com pregas suaves para janelas das salas trancadas
+  const curtainTex = (() => {
+    const cv = document.createElement('canvas');
+    cv.width = 256;
+    cv.height = 192;
+    const ctx = cv.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ddd4be';
+      ctx.fillRect(0, 0, 256, 192);
+      const folds = 10;
+      const fw = 256 / folds;
+      for (let i = 0; i < folds; i++) {
+        const g = ctx.createLinearGradient(i * fw, 0, (i + 1) * fw, 0);
+        g.addColorStop(0, '#afa48a');
+        g.addColorStop(0.32, '#ebe4d3');
+        g.addColorStop(0.68, '#d5cab1');
+        g.addColorStop(1, '#9d9279');
+        ctx.fillStyle = g;
+        ctx.fillRect(i * fw, 0, fw + 0.5, 192);
+      }
+      // Sombra sutil do bandô superior e bainha inferior
+      const topGrad = ctx.createLinearGradient(0, 0, 0, 26);
+      topGrad.addColorStop(0, 'rgba(32, 26, 18, 0.42)');
+      topGrad.addColorStop(1, 'rgba(32, 26, 18, 0)');
+      ctx.fillStyle = topGrad;
+      ctx.fillRect(0, 0, 256, 26);
+
+      const botGrad = ctx.createLinearGradient(0, 174, 0, 192);
+      botGrad.addColorStop(0, 'rgba(32, 26, 18, 0)');
+      botGrad.addColorStop(1, 'rgba(32, 26, 18, 0.24)');
+      ctx.fillStyle = botGrad;
+      ctx.fillRect(0, 174, 256, 18);
+
+      // Divisão central discreta das duas folhas fechadas da cortina
+      ctx.fillStyle = 'rgba(42, 34, 22, 0.55)';
+      ctx.fillRect(126.5, 0, 3, 192);
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAnisotropy;
+    return tex;
+  })();
+
+  const curtainMat = new THREE.MeshStandardMaterial({
+    map: curtainTex,
+    roughness: 0.92,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const curtainBackingMat = new THREE.MeshLambertMaterial({
+    color: 0x2a261f,
+    side: THREE.DoubleSide,
+  });
+  const curtainRodMat = MS(0x5b3f24, 0.48, 0.2);
+
+  function win(
+    x: number,
+    z: number,
+    f: 'x' | 'z',
+    w: number,
+    outOffset = 0,
+    curtainSide: -1 | 0 | 1 = 0
+  ) {
     const y = 1.1;
     const h = 1.3;
     const t = 0.14;
@@ -545,10 +626,54 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     glass.position.set(px, y + h / 2, pz);
     glass.userData.keep = true;
     S.add(glass);
+
+    // Cortina interna opaca fechada para janelas de salas trancadas (impede visão do interior inacabado)
+    if (curtainSide !== 0) {
+      const cw = w - bar * 1.1;
+      const ch = jambH + 0.04;
+      const innerOff = curtainSide * 0.095;
+      const backOff = curtainSide * 0.125;
+
+      const drape = new THREE.Mesh(
+        new THREE.BoxGeometry(fx ? 0.022 : cw, ch, fx ? cw : 0.022),
+        curtainMat
+      );
+      drape.position.set(px + (fx ? innerOff : 0), y + h / 2, pz + (fx ? 0 : innerOff));
+      drape.userData.keep = true;
+      S.add(drape);
+
+      // Forro blackout fino atrás da cortina garantindo bloqueio total em qualquer ângulo
+      const backing = new THREE.Mesh(
+        new THREE.BoxGeometry(fx ? 0.012 : w - 0.04, h - 0.04, fx ? w - 0.04 : 0.012),
+        curtainBackingMat
+      );
+      backing.position.set(px + (fx ? backOff : 0), y + h / 2, pz + (fx ? 0 : backOff));
+      backing.userData.keep = true;
+      S.add(backing);
+
+      // Varão discreto no topo interno
+      const rodOff = curtainSide * 0.115;
+      const rod = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.018, 0.018, w + 0.08, 6),
+        curtainRodMat
+      );
+      if (fx) {
+        rod.rotation.x = Math.PI / 2;
+      } else {
+        rod.rotation.z = Math.PI / 2;
+      }
+      rod.position.set(px + (fx ? rodOff : 0), y + h - 0.04, pz + (fx ? 0 : rodOff));
+      rod.userData.keep = true;
+      S.add(rod);
+    }
   }
 
-  for (let i = 0; i < 7; i++) win(-6.2, -7.6 + 2.8 * i, 'x', 1.8, 0);
-  for (let i = 0; i < 6; i++) B(0.5, 0.6, 0.9, 0xf5f5f5, -5.73, 1.9, -6.2 + 2.8 * i, S, false);
+  // Janelas da parede leste (2 salas trancadas ao fundo) — espaçadas sem cruzar divisória (z=0.4) nem canto sul (z=10)
+  const eastLockedWinZs = [-7.4, -4.5, -1.6, 2.4, 5.3, 8.2];
+  eastLockedWinZs.forEach((wz) => win(-6.2, wz, 'x', 1.8, 0, -1));
+  [-5.95, -3.05, 0.4, 3.85, 6.75].forEach((az) =>
+    B(0.5, 0.6, 0.9, 0xf5f5f5, -5.73, 1.9, az, S, false)
+  );
 
   B(1.3, 2.2, 0.12, 0x5b3a1e, -8.9, 0, 10.52);
   B(2.4, 0.15, 1.4, 0x7a4a2a, -8.9, 2.5, 10.9);
@@ -729,24 +854,23 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       EB(xb, xb + 0.05, za, zb, h, y, c);
     });
 
-    // Parede Norte com recortes reais para todas as 12 janelas
-    const northWinXs = Array.from({ length: 12 }, (_, i) => -44.8 + 3.2 * i);
+    // Parede Norte com recortes reais alinhados aos cômodos (sem cruzar divisórias em -38.6, -31.03 e -15.89)
+    const northWinXs = [-45.2, -41.6, -36.3, -33.2, -28.8, -25.6, -22.4, -19.2, -13.2, -9.6];
     wallWithWindows(za, za + t, 'z', xa, xb, northWinXs, 1.8, wc);
 
-    // Parede Sul com recortes reais para todas as janelas externas (sem portas)
-    const southWinXsLeft = northWinXs.filter((_, i) => i < 8 && ![0, 1, 3, 4, 11].includes(i));
-    const southWinXsRight = northWinXs.filter((_, i) => i >= 8 && ![0, 1, 3, 4, 11].includes(i));
+    // Parede Sul com recortes reais alinhados às salas e livres da porta azul (-21.3..-20.1) e divisórias
+    const southWinXsLeft = [-36.2, -28.8, -25.6, -22.6];
+    const southWinXsRight = [-18.1, -12.8];
     EB(xa, -47.5, zb - t, zb, H, 0, wc);
     EB(-47.5, -45.2, zb - t, zb, H - 2.2, 2.2, wc);
     wallWithWindows(zb - t, zb, 'z', -45.2, gx0, southWinXsLeft, 1.8, wc);
     EB(gx0, gx1, zb - t, zb, H - 2.2, 2.2, wc);
     wallWithWindows(zb - t, zb, 'z', gx1, xb, southWinXsRight, 1.8, wc);
 
-    // Parede Oeste principal até a parede norte do nicho (z = -1.75) e Parede Leste com janelas reais
+    // Parede Oeste principal até a parede norte do nicho (z = -1.75) e Parede Leste com janelas reais alinhadas
     const westWinZs = [-7.5, -4.3];
     wallWithWindows(xa, xa + t, 'x', za + t, c0 - 0.15, westWinZs, 1.8, wc);
-    const eastWinZs = Array.from({ length: 7 }, (_, i) => -7.6 + 2.8 * i);
-    wallWithWindows(xb - t, xb, 'x', za + t, zb - t, eastWinZs, 1.8, wc);
+    wallWithWindows(xb - t, xb, 'x', za + t, zb - t, eastLockedWinZs, 1.8, wc);
 
     // Divisória interna da Coordenação de Pátio (janela plana grande + portinha do lado)
     EB(xa, xa + t, 2.4, 3.2, H, 0, wi);
@@ -837,9 +961,9 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       if (p < endX) EB(p, endX, z - 0.15, z + 0.15, H, 0, wi);
     };
     const dr = (c: number): [number, number] => [c - 0.7, c + 0.7];
-    // Parede do corredor termina em -15.89 dando de frente para as 2 últimas salas ao fundo
-    cw(c0, [-43.35, -34.8, -27.25, -19.7].map(dr));
-    cw(c1, [[xa + t, -44.75, true], ...[-41.6, -34.8, -27.25, -19.7].map(dr)]);
+    // Parede do corredor termina em -15.89; Salas 1 e 2 com apenas UMA porta cada, alinhadas à porta azul (-20.7)
+    cw(c0, [-43.35, -34.8, -20.7].map(dr));
+    cw(c1, [[xa + t, -44.75, true], ...[-41.6, -34.8, -20.7].map(dr)]);
     const n0 = za + t;
     const n1 = c0 - 0.15;
     const s0 = c1 + 0.15;
@@ -938,14 +1062,18 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   g3.position.set(-6.15, 3, 0.4);
   add(g3, telhado);
 
-  for (let i = 0; i < 12; i++) {
-    const x = -44.8 + 3.2 * i;
-    win(x, -9.4, 'z', 1.8, 0);
-    if (![0, 1, 3, 4, 11].includes(i)) win(x, 10.2, 'z', 1.8, 0);
-  }
-  [-7.5, -4.3].forEach((wz) => win(-48.3, wz, 'x', 1.8, 0));
-  win(-51.5, 10.2, 'z', 1.8, 0);
-  [-3.6, -1.3, 1.9, 4.3].forEach((wz) => win(-60.3, wz, 'x', 1.6, 0));
+  // Janelas norte: abertas na Sala 1 (-28.8..-19.2) e com cortina interna (+Z) nas salas trancadas
+  [-45.2, -41.6, -36.3, -33.2, -13.2, -9.6].forEach((wx) => win(wx, -9.4, 'z', 1.8, 0, 1));
+  [-28.8, -25.6, -22.4, -19.2].forEach((wx) => win(wx, -9.4, 'z', 1.8, 0, 0));
+  // Janelas sul: abertas na Sala 2 (-28.8..-18.1) e com cortina interna (-Z) nas salas trancadas
+  [-36.2, -12.8].forEach((wx) => win(wx, 10.2, 'z', 1.8, 0, -1));
+  [-28.8, -25.6, -22.6, -18.1].forEach((wx) => win(wx, 10.2, 'z', 1.8, 0, 0));
+  // Janelas oeste das salas trancadas com cortina interna (+X)
+  [-7.5, -4.3].forEach((wz) => win(-48.3, wz, 'x', 1.8, 0, 1));
+  // Janela da Coordenação de Pátio (aberta e mobiliada)
+  win(-51.5, 10.2, 'z', 1.8, 0, 0);
+  // Janelas dos fundos oeste (2 salas grandes trancadas) com cortina interna (+X)
+  [-3.6, -1.3, 1.9, 4.3].forEach((wz) => win(-60.3, wz, 'x', 1.6, 0, 1));
 
   B(1.3, 2.2, 0.12, 0x5b3a1e, -31.7, 0, 10.52);
   B(2.4, 0.15, 1.4, 0x7a4a2a, -31.7, 2.5, 10.9);
@@ -1021,7 +1149,6 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   ]);
   wall(-39, 34.5, -39, 42, [[3.5, 1.4, 'd']]);
   wall(-14.5, 34.5, -14.5, 42, [[3.5, 1.6, 'w']]);
-  wall(-26.75, 34.5, -26.75, 42, []);
   B(5.2, 0.04, 2, 0xcfc7b0, -41.5, 0.008, 38, S, false);
 
   // Salas principais ampliadas (Sala 1 e Sala 2) + Quadros interativos + Painéis de Exposição
@@ -1134,7 +1261,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     seatSpots.push({ x: -52.5, z: 9.45, yaw: 0 });
   }
 
-  // Painéis da Exposição dentro das Salas 1 e 2 (vazios por padrão; somente administradores colocam imagem)
+  // Painéis da Exposição dentro das Salas 1 (4 molduras com fotos do 1º B Agro) e 2 (1 moldura com a foto da turma)
   const exhibitionBoards: ExhibitionBoardRef[] = [];
   const exhibitionFaceSlots = new Map<
     string,
@@ -1142,36 +1269,51 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       faceMat: THREE.MeshBasicMaterial;
       blankTex: THREE.CanvasTexture;
       customTex: THREE.Texture | null;
+      currentUrl: string | null;
+      loadToken: number;
+      cvW: number;
+      cvH: number;
     }
   >();
   {
-    const exCoords: { x: number; y: number; z: number; ry: number }[] = [
-      { x: -30.84, y: 1.6, z: -5.5, ry: Math.PI / 2 },
-      { x: -23.5, y: 1.6, z: -1.79, ry: Math.PI },
-      { x: -30.84, y: 1.6, z: 6.3, ry: Math.PI / 2 },
-      { x: -23.5, y: 1.6, z: 2.59, ry: 0 },
-    ];
+    const exCoordsById: Record<
+      string,
+      { x: number; y: number; z: number; ry: number; w?: number; h?: number; cvW?: number; cvH?: number }
+    > = {
+      // Sala 1 (1º B Agro) — 2 molduras horizontais na parede contínua do corredor (livres da porta em -20.7)
+      'proj-pneus': { x: -27.2, y: 1.6, z: -1.79, ry: Math.PI },
+      'proj-compostagem': { x: -24.1, y: 1.6, z: -1.79, ry: Math.PI },
+      // Sala 1 (1º B Agro) — 2 molduras verticais na parede do fundo ajustadas às fotos em pé
+      'proj-sala1-3': { x: -30.84, y: 1.58, z: -6.7, ry: Math.PI / 2, w: 0.96, h: 1.54, cvW: 540, cvH: 920 },
+      'proj-sala1-4': { x: -30.84, y: 1.58, z: -4.2, ry: Math.PI / 2, w: 0.96, h: 1.54, cvW: 540, cvH: 920 },
+      // Sala 2 (1º A Agro) — moldura única centralizada na parede do fundo com a foto conjunta
+      'proj-irrigacao': { x: -30.84, y: 1.6, z: 6.3, ry: Math.PI / 2, w: 2.4, h: 1.35, cvW: 1152, cvH: 648 },
+    };
 
     EXHIBITION_PROJECTS.forEach((proj, idx) => {
-      const pos = exCoords[idx];
+      const pos = exCoordsById[proj.id];
       if (!pos) return;
+      const fw = pos.w ?? 2.1;
+      const fh = pos.h ?? 1.15;
+      const cvW = pos.cvW ?? 1024;
+      const cvH = pos.cvH ?? 560;
       const g = new THREE.Group();
       g.position.set(pos.x, pos.y, pos.z);
       g.rotation.y = pos.ry;
 
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(2.1, 1.15, 0.05), M(0x4a3520));
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(fw, fh, 0.05), M(0x4a3520));
       frame.userData.keep = true;
 
       const cv = document.createElement('canvas');
-      cv.width = 512;
-      cv.height = 280;
+      cv.width = Math.round(cvW / 2);
+      cv.height = Math.round(cvH / 2);
       const ctx = cv.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#f8faf5';
-        ctx.fillRect(0, 0, 512, 280);
+        ctx.fillRect(0, 0, cv.width, cv.height);
         ctx.strokeStyle = '#d4dec9';
         ctx.lineWidth = 6;
-        ctx.strokeRect(10, 10, 492, 260);
+        ctx.strokeRect(10, 10, cv.width - 20, cv.height - 20);
       }
 
       const blankTex = new THREE.CanvasTexture(cv);
@@ -1183,14 +1325,22 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
-      const face = new THREE.Mesh(new THREE.PlaneGeometry(1.98, 1.04), faceMat);
+      const face = new THREE.Mesh(new THREE.PlaneGeometry(fw - 0.12, fh - 0.11), faceMat);
       face.position.z = 0.036;
       face.userData.keep = true;
       face.userData.exhibitionId = proj.id;
 
       g.add(frame, face);
       S.add(g);
-      exhibitionFaceSlots.set(proj.id, { faceMat, blankTex, customTex: null });
+      exhibitionFaceSlots.set(proj.id, {
+        faceMat,
+        blankTex,
+        customTex: null,
+        currentUrl: null,
+        loadToken: 0,
+        cvW,
+        cvH,
+      });
       exhibitionBoards.push({
         id: proj.id,
         title: `Quadro ${idx + 1}`,
@@ -1204,7 +1354,12 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   const updateExhibitionImage = (id: string, dataUrl: string | null) => {
     const slot = exhibitionFaceSlots.get(id);
     if (!slot) return;
-    if (!dataUrl) {
+    const normalized = dataUrl && dataUrl.trim().length > 0 ? dataUrl : null;
+    if (slot.currentUrl === normalized) return;
+    slot.currentUrl = normalized;
+    const token = ++slot.loadToken;
+
+    if (!normalized) {
       if (slot.customTex) {
         slot.customTex.dispose();
         slot.customTex = null;
@@ -1215,22 +1370,29 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     }
 
     const img = new Image();
+    img.decoding = 'async';
     img.onload = () => {
       const slotNow = exhibitionFaceSlots.get(id);
-      if (!slotNow) return;
+      if (!slotNow || slotNow.loadToken !== token) return;
       const cv = document.createElement('canvas');
-      cv.width = 768;
-      cv.height = 420;
+      cv.width = slotNow.cvW;
+      cv.height = slotNow.cvH;
       const ctx = cv.getContext('2d');
       if (ctx) {
-        ctx.fillStyle = '#f8faf5';
+        ctx.fillStyle = '#f5f1e6';
         ctx.fillRect(0, 0, cv.width, cv.height);
-        const scale = Math.min(cv.width / Math.max(1, img.width), cv.height / Math.max(1, img.height));
+        const pad = 12;
+        const innerW = cv.width - pad * 2;
+        const innerH = cv.height - pad * 2;
+        const scale = Math.min(innerW / Math.max(1, img.width), innerH / Math.max(1, img.height));
         const dw = img.width * scale;
         const dh = img.height * scale;
         const dx = (cv.width - dw) / 2;
         const dy = (cv.height - dh) / 2;
         ctx.drawImage(img, dx, dy, dw, dh);
+        ctx.strokeStyle = '#d6cdb8';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(pad - 2, pad - 2, innerW + 4, innerH + 4);
       }
       const nextTex = new THREE.CanvasTexture(cv);
       nextTex.colorSpace = THREE.SRGBColorSpace;
@@ -1242,8 +1404,13 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       slotNow.faceMat.map = nextTex;
       slotNow.faceMat.needsUpdate = true;
     };
-    img.src = dataUrl;
+    img.src = normalized;
   };
+
+  // Preenche automaticamente as molduras padrão das Salas 1 (1º B Agro) e 2 (1º A Agro) com fotos reais
+  Object.entries(DEFAULT_EXHIBITION_IMAGES).forEach(([id, url]) => {
+    updateExhibitionImage(id, url);
+  });
 
   // Mini quadra descoberta
   {
@@ -1676,6 +1843,8 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     [-48.6, 10.4, -43.7, 63],
     [-39.5, 34, -14, 42.5],
     [PROERD_AREA_POS.x - 4.4, PROERD_AREA_POS.z - 4.0, PROERD_AREA_POS.x + 4.4, PROERD_AREA_POS.z + 4.0],
+    // Espaço de Reconhecimento (Galeria dos Professores + Ranking Geral + Pódio no muro leste)
+    [14.5, 23.5, 19.0, 47.6],
   ];
   function pts(n: number, rg: [number, number, number, number][]) {
     const o: [number, number][] = [];
@@ -1789,12 +1958,13 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     }
   }
 
-  // Estrada de cimento até o portão de entrada
+  // Estrada de cimento contínua (interna + aproximação externa do portão de entrada)
   B(62.9, 0.05, 3, 0xd5cfc0, -12.45, 0.008, 57.5, S, false);
+  B(14.5, 0.3, 18, 0x6fa34a, 26.25, -0.3, 53.0, S, false);
+  B(13.0, 0.05, 3.1, 0xd5cfc0, 25.5, 0.008, 57.5, S, false);
   [
     [-11.7, 19.5, 1.9],
     [-2.2, 19.8, 1.5],
-    [17.7, 31, 1.9],
     [6.9, 41.5, 2.2],
     [-26.5, 52, 1.6],
     [-33.9, 60.6, 1],
@@ -1994,19 +2164,17 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   }
 
   // Plaquinhas discretas ao lado das portas das salas e torre (sem placas gigantes ou óbvias)
-  wallSign('Sala 1 (Ampliada)', -18.2, 1.75, -1.41, 0, 0.92, 0.25);
-  wallSign('Sala 2 (Ampliada)', -18.2, 1.75, 2.21, Math.PI, 0.92, 0.25);
-  wallSign('Entrada', -22.25, 1.85, 10.46, 0, 0.88, 0.28);
+  wallSign('Sala 1 · 1º B Agro', -19.05, 1.75, -1.41, 0, 1.12, 0.27);
+  wallSign('Sala 2 · 1º A Agro', -19.05, 1.75, 2.21, Math.PI, 1.12, 0.27);
+  wallSign('Entrada', -20.7, 2.36, 10.46, 0, 0.96, 0.23);
   wallSign('Coordenação de Pátio', -48.04, 2.66, 5.3, Math.PI / 2, 2.35, 0.46, 'Atendimento · Entrada & Pátio');
   wallSign('Coordenação de Pátio', -51.4, 2.18, 10.47, 0, 2.05, 0.42, 'Janela Externa');
   wallSign('Banheiro', -29.8, 1.85, 30.18, 0, 0.86, 0.28);
-  wallSign('Sala 3', -31.2, 1.85, 42.18, 0, 0.76, 0.25);
-  wallSign('Sala 4', -18.8, 1.85, 42.18, 0, 0.76, 0.25);
-  wallSign('Torre de Água', 6, 2.35, 7.99, 0, 1.15, 0.34, 'Irrigação');
+  wallSign("Caixa d'Água", 6, 2.35, 7.99, 0, 1.15, 0.34, 'Irrigação');
 
-  // Plaquinha única na entrada da Horta Principal listando as plantas
+  // Plaquinha única na entrada da Horta listando as plantas
   postSign(
-    'Horta Principal',
+    'Horta',
     5.5,
     0.55,
     0,
@@ -2015,91 +2183,327 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     0.72,
     'Alface · Couve · Cebolinha · Tomate · Ervas'
   );
+
+  // Rádio físico 3D puramente decorativo CULTIVANDO FM ao lado da entrada da Horta
+  {
+    const radioStand = new THREE.Group();
+    radioStand.name = 'cultivando_fm_decorative_radio';
+    radioStand.position.set(3.2, 0, 1.45);
+    radioStand.rotation.y = 0.22;
+
+    const woodLightMat = new THREE.MeshStandardMaterial({
+      color: 0x8b5a2b,
+      roughness: 0.78,
+      metalness: 0.05,
+    });
+    const walnutMat = new THREE.MeshStandardMaterial({
+      color: 0x4f2d18,
+      roughness: 0.56,
+      metalness: 0.08,
+    });
+    const darkMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x1b2220,
+      roughness: 0.45,
+      metalness: 0.65,
+    });
+    const grilleMat = new THREE.MeshStandardMaterial({
+      color: 0x26312d,
+      roughness: 0.72,
+      metalness: 0.35,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd9b25f,
+      roughness: 0.32,
+      metalness: 0.82,
+    });
+    const chromeMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dee4,
+      roughness: 0.22,
+      metalness: 0.9,
+    });
+
+    // Mesa/suporte rústico de madeira (4 pés + prateleira inferior + tampo)
+    const legGeo = new THREE.BoxGeometry(0.065, 0.70, 0.065);
+    (
+      [
+        [-0.37, 0.35, -0.19],
+        [0.37, 0.35, -0.19],
+        [-0.37, 0.35, 0.19],
+        [0.37, 0.35, 0.19],
+      ] as [number, number, number][]
+    ).forEach(([lx, ly, lz]) => {
+      const leg = new THREE.Mesh(legGeo, woodLightMat);
+      leg.position.set(lx, ly, lz);
+      leg.castShadow = true;
+      leg.receiveShadow = true;
+      radioStand.add(leg);
+    });
+
+    const lowerShelf = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.035, 0.40), woodLightMat);
+    lowerShelf.position.set(0, 0.24, 0);
+    lowerShelf.castShadow = true;
+    lowerShelf.receiveShadow = true;
+    radioStand.add(lowerShelf);
+
+    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.055, 0.52), woodLightMat);
+    tableTop.position.set(0, 0.725, 0);
+    tableTop.castShadow = true;
+    tableTop.receiveShadow = true;
+    radioStand.add(tableTop);
+
+    // Pés emborrachados do aparelho de rádio
+    const footGeo = new THREE.CylinderGeometry(0.03, 0.032, 0.024, 12);
+    (
+      [
+        [-0.29, 0.764, -0.11],
+        [0.29, 0.764, -0.11],
+        [-0.29, 0.764, 0.11],
+        [0.29, 0.764, 0.11],
+      ] as [number, number, number][]
+    ).forEach(([fx, fy, fz]) => {
+      const foot = new THREE.Mesh(footGeo, darkMetalMat);
+      foot.position.set(fx, fy, fz);
+      radioStand.add(foot);
+    });
+
+    // Gabinete principal em nogueira (vintage-moderno)
+    const radioY = 0.965;
+    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.38, 0.30), walnutMat);
+    cabinet.position.set(0, radioY, 0);
+    cabinet.castShadow = true;
+    cabinet.receiveShadow = true;
+    radioStand.add(cabinet);
+
+    // Moldura frontal metálica com acabamento dourado sutil
+    const frontRim = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.34, 0.018), brassMat);
+    frontRim.position.set(0, radioY, 0.146);
+    radioStand.add(frontRim);
+
+    const frontFace = new THREE.Mesh(new THREE.BoxGeometry(0.675, 0.315, 0.014), darkMetalMat);
+    frontFace.position.set(0, radioY, 0.153);
+    radioStand.add(frontFace);
+
+    // Duas grades de alto-falante (esquerda e direita)
+    [-0.205, 0.205].forEach((sx) => {
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.014, 24), brassMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(sx, radioY - 0.035, 0.158);
+      radioStand.add(ring);
+
+      const speaker = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.088, 0.016, 24), grilleMat);
+      speaker.rotation.x = Math.PI / 2;
+      speaker.position.set(sx, radioY - 0.035, 0.16);
+      radioStand.add(speaker);
+
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 0.012, 16), darkMetalMat);
+      cap.rotation.x = Math.PI / 2;
+      cap.position.set(sx, radioY - 0.035, 0.165);
+      radioStand.add(cap);
+
+      for (let slat = -2; slat <= 2; slat++) {
+        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.008, 0.006), brassMat);
+        bar.position.set(sx, radioY - 0.035 + slat * 0.026, 0.168);
+        radioStand.add(bar);
+      }
+    });
+
+    // Mostrador luminoso FM (canvas nítido)
+    const dialCv = document.createElement('canvas');
+    dialCv.width = 512;
+    dialCv.height = 128;
+    const dctx = dialCv.getContext('2d');
+    if (dctx) {
+      const grad = dctx.createLinearGradient(0, 0, 512, 128);
+      grad.addColorStop(0, '#18241d');
+      grad.addColorStop(1, '#0d1712');
+      dctx.fillStyle = grad;
+      dctx.fillRect(0, 0, 512, 128);
+
+      dctx.strokeStyle = '#d9b25f';
+      dctx.lineWidth = 4;
+      dctx.strokeRect(4, 4, 504, 120);
+
+      // Faixa de sintonia iluminada em âmbar
+      dctx.fillStyle = '#fef3c7';
+      dctx.font = 'bold 26px system-ui, sans-serif';
+      dctx.textAlign = 'center';
+      dctx.fillText('CULTIVANDO FM · 101.7', 256, 44);
+
+      dctx.strokeStyle = 'rgba(253, 230, 138, 0.72)';
+      dctx.lineWidth = 2;
+      dctx.beginPath();
+      dctx.moveTo(42, 74);
+      dctx.lineTo(470, 74);
+      dctx.stroke();
+
+      for (let i = 0; i <= 20; i++) {
+        const tx = 42 + i * ((470 - 42) / 20);
+        const tall = i % 5 === 0 ? 16 : 9;
+        dctx.beginPath();
+        dctx.moveTo(tx, 74 - tall / 2);
+        dctx.lineTo(tx, 74 + tall / 2);
+        dctx.stroke();
+      }
+
+      // Ponteiro vermelho/esmeralda na estação
+      dctx.fillStyle = '#4ade80';
+      dctx.fillRect(284, 54, 6, 40);
+
+      dctx.fillStyle = '#fde68a';
+      dctx.font = '600 18px monospace';
+      dctx.textAlign = 'left';
+      dctx.fillText('88', 38, 108);
+      dctx.textAlign = 'center';
+      dctx.fillText('94', 148, 108);
+      dctx.fillText('100', 256, 108);
+      dctx.fillText('104', 364, 108);
+      dctx.textAlign = 'right';
+      dctx.fillText('108 MHz', 474, 108);
+    }
+    const dialTex = new THREE.CanvasTexture(dialCv);
+    dialTex.colorSpace = THREE.SRGBColorSpace;
+    const dialMat = new THREE.MeshStandardMaterial({
+      map: dialTex,
+      emissive: new THREE.Color(0x3a2f16),
+      emissiveMap: dialTex,
+      emissiveIntensity: 0.85,
+      roughness: 0.25,
+      metalness: 0.1,
+    });
+    const dialMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.088), dialMat);
+    dialMesh.position.set(0, radioY + 0.095, 0.162);
+    radioStand.add(dialMesh);
+
+    // LED verde discreto de energia
+    const ledMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.011, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0x4ade80 })
+    );
+    ledMesh.position.set(0.265, radioY + 0.095, 0.163);
+    radioStand.add(ledMesh);
+
+    // Dois botões giratórios centrais (Sintonia e Volume)
+    [-0.048, 0.048].forEach((kx) => {
+      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.031, 0.032, 18), brassMat);
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(kx, radioY - 0.065, 0.172);
+      radioStand.add(knob);
+    });
+
+    // Alça superior estilo retrô
+    [-0.22, 0.22].forEach((hx) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.07, 0.035), chromeMat);
+      post.position.set(hx, radioY + 0.22, 0);
+      radioStand.add(post);
+    });
+    const handleBar = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.024, 0.035), darkMetalMat);
+    handleBar.position.set(0, radioY + 0.255, 0);
+    radioStand.add(handleBar);
+
+    // Antena telescópica inclinada
+    const antBase = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.03, 12), chromeMat);
+    antBase.position.set(0.28, radioY + 0.20, -0.09);
+    radioStand.add(antBase);
+
+    const antGroup = new THREE.Group();
+    antGroup.position.set(0.28, radioY + 0.21, -0.09);
+    antGroup.rotation.z = -0.26;
+    antGroup.rotation.x = -0.08;
+    const antRod = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.009, 0.62, 10), chromeMat);
+    antRod.position.y = 0.31;
+    antGroup.add(antRod);
+    const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 10), chromeMat);
+    antTip.position.y = 0.625;
+    antGroup.add(antTip);
+    radioStand.add(antGroup);
+
+    // Plaquinha decorativa frontal na mesa ("CULTIVANDO FM · Rádio da Horta")
+    const plaqueCv = document.createElement('canvas');
+    plaqueCv.width = 512;
+    plaqueCv.height = 128;
+    const pctx = plaqueCv.getContext('2d');
+    if (pctx) {
+      pctx.fillStyle = '#0f2419';
+      pctx.fillRect(0, 0, 512, 128);
+      pctx.strokeStyle = '#d9b25f';
+      pctx.lineWidth = 6;
+      pctx.strokeRect(6, 6, 500, 116);
+      pctx.fillStyle = '#f5efe2';
+      pctx.font = 'bold 40px system-ui, sans-serif';
+      pctx.textAlign = 'center';
+      pctx.fillText('CULTIVANDO FM', 256, 64);
+      pctx.fillStyle = '#86efac';
+      pctx.font = '600 22px system-ui, sans-serif';
+      pctx.fillText('Rádio Oficial da Horta', 256, 102);
+    }
+    const plaqueTex = new THREE.CanvasTexture(plaqueCv);
+    plaqueTex.colorSpace = THREE.SRGBColorSpace;
+    const plaqueBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.02), brassMat);
+    plaqueBack.position.set(0, 0.56, 0.235);
+    radioStand.add(plaqueBack);
+    const plaqueFront = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.59, 0.138),
+      new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.45, metalness: 0.1 })
+    );
+    plaqueFront.position.set(0, 0.56, 0.247);
+    radioStand.add(plaqueFront);
+
+    S.add(radioStand);
+    // Colisão compacta apenas para o suporte (objeto puramente decorativo)
+    COL.push({ x0: 2.68, x1: 3.72, z0: 1.12, z1: 1.78, y0: 0, y1: 1.3 });
+  }
+
   // Plaquinha discreta da Composteira e dos espaços educativos
   postSign('Composteira', 12.8, 5.0, 0, 1.05, 0.34, 0.68, 'Adubo orgânico');
   postSign('Horta de Pneus', -19.2, -12.3, Math.PI, 1.25, 0.38, 0.68, 'Toque para adotar');
   postSign('Horta Sombrite', -43.5, -29.7, 0, 1.25, 0.38, 0.72, 'Cultivo protegido');
   postSign('Bicicletário', -26.5, 45.2, 0, 1.0, 0.32, 0.66);
 
-  // Barreiras chamativas pretas e amarelas estilo radioativo nas áreas verdes em construção
+  // Placas limpas de limite do mapa ("Ainda em construção") + cercado baixo discreto nas bordas abertas
   {
-    const makeHazardTexture = () => {
+    const makeConstructionSignTexture = () => {
       const cv = document.createElement('canvas');
       cv.width = 512;
-      cv.height = 224;
+      cv.height = 192;
       const ctx = cv.getContext('2d');
       if (ctx) {
-        // Fundo amarelo vibrante
-        ctx.fillStyle = '#facc15';
-        ctx.fillRect(0, 0, 512, 224);
+        ctx.fillStyle = '#f8f5ec';
+        ctx.fillRect(0, 0, 512, 192);
 
-        // Listras pretas diagonais na borda superior e inferior
-        ctx.save();
-        ctx.fillStyle = '#111111';
-        for (let sx = -240; sx < 760; sx += 36) {
+        // Faixa sutil âmbar/escura de obra no topo e na base
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(0, 0, 512, 22);
+        ctx.fillRect(0, 170, 512, 22);
+        ctx.fillStyle = '#1f2937';
+        for (let sx = -40; sx < 560; sx += 44) {
           ctx.beginPath();
           ctx.moveTo(sx, 0);
-          ctx.lineTo(sx + 18, 0);
-          ctx.lineTo(sx - 10, 32);
-          ctx.lineTo(sx - 28, 32);
+          ctx.lineTo(sx + 20, 0);
+          ctx.lineTo(sx + 4, 22);
+          ctx.lineTo(sx - 16, 22);
           ctx.closePath();
           ctx.fill();
 
           ctx.beginPath();
-          ctx.moveTo(sx, 192);
-          ctx.lineTo(sx + 18, 192);
-          ctx.lineTo(sx - 10, 224);
-          ctx.lineTo(sx - 28, 224);
+          ctx.moveTo(sx, 170);
+          ctx.lineTo(sx + 20, 170);
+          ctx.lineTo(sx + 4, 192);
+          ctx.lineTo(sx - 16, 192);
           ctx.closePath();
           ctx.fill();
         }
-        ctx.restore();
 
-        // Moldura interna preta
-        ctx.strokeStyle = '#111111';
-        ctx.lineWidth = 6;
-        ctx.strokeRect(8, 34, 496, 156);
+        // Borda interna limpa
+        ctx.strokeStyle = '#1f2937';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(10, 30, 492, 132);
 
-        // Símbolo de radiação / perigo à esquerda
-        const rx = 74;
-        const ry = 112;
-        ctx.fillStyle = '#111111';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 40, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#facc15';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 34, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#111111';
-        for (let k = 0; k < 3; k++) {
-          const a0 = (k * Math.PI * 2) / 3 - Math.PI / 2 - 0.42;
-          const a1 = a0 + 0.84;
-          ctx.beginPath();
-          ctx.moveTo(rx, ry);
-          ctx.arc(rx, ry, 29, a0, a1);
-          ctx.closePath();
-          ctx.fill();
-        }
-        ctx.fillStyle = '#facc15';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#111111';
-        ctx.beginPath();
-        ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Texto chamativo
-        ctx.fillStyle = '#111111';
+        // Texto único e objetivo
+        ctx.fillStyle = '#14261c';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = '900 28px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText('ÁREA EM CONSTRUÇÃO', 304, 82);
-        ctx.font = '900 26px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText('PAGUE 50 DÓLARES', 304, 122);
-        ctx.font = '900 26px "Plus Jakarta Sans", Arial, sans-serif';
-        ctx.fillText('PARA VER', 304, 156);
+        ctx.font = '800 34px "Plus Jakarta Sans", Arial, sans-serif';
+        ctx.fillText('AINDA EM CONSTRUÇÃO', 256, 98);
       }
       const tex = new THREE.CanvasTexture(cv);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -2107,45 +2511,40 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       return tex;
     };
 
-    const hazardTex = makeHazardTexture();
-    const hazardFaceMat = new THREE.MeshBasicMaterial({
-      map: hazardTex,
+    const constructionTex = makeConstructionSignTexture();
+    const constructionFaceMat = new THREE.MeshBasicMaterial({
+      map: constructionTex,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    const blackMat = M(0x111111);
-    const yellowMat = M(0xfacc15);
+    const postWoodMat = M(0x5b422a);
+    const frameDarkMat = M(0x1f2937);
 
-    const addHazardBarrier = (x: number, z: number, ry: number, doubleSided = true) => {
+    const addConstructionSign = (x: number, z: number, ry: number, doubleSided = true) => {
       const g = new THREE.Group();
       g.position.set(x, 0, z);
       g.rotation.y = ry;
 
-      // Postes preto/amarelo
-      [-0.95, 0.95].forEach((px) => {
-        const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.9, 8), blackMat);
-        p1.position.set(px, 0.45, 0);
-        const p2 = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.45, 8), yellowMat);
-        p2.position.set(px, 1.12, 0);
-        const p3 = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.058, 0.45, 8), blackMat);
-        p3.position.set(px, 1.56, 0);
-        p1.castShadow = false;
-        g.add(p1, p2, p3);
+      [-0.9, 0.9].forEach((px) => {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.72, 0.1), postWoodMat);
+        post.position.set(px, 0.86, 0);
+        post.castShadow = false;
+        g.add(post);
       });
 
-      const board = new THREE.Mesh(new THREE.BoxGeometry(2.35, 1.05, 0.08), blackMat);
-      board.position.y = 1.48;
+      const board = new THREE.Mesh(new THREE.BoxGeometry(2.36, 0.92, 0.08), frameDarkMat);
+      board.position.y = 1.38;
       board.castShadow = true;
 
-      const front = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.98), hazardFaceMat);
-      front.position.set(0, 1.48, 0.048);
+      const front = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.84), constructionFaceMat);
+      front.position.set(0, 1.38, 0.048);
       front.userData.keep = true;
       g.add(board, front);
 
       if (doubleSided) {
-        const back = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.98), hazardFaceMat);
-        back.position.set(0, 1.48, -0.048);
+        const back = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.84), constructionFaceMat);
+        back.position.set(0, 1.38, -0.048);
         back.rotation.y = Math.PI;
         back.userData.keep = true;
         g.add(back);
@@ -2154,19 +2553,53 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
       S.add(g);
     };
 
-    // Coloca placas radioativas nos limites das áreas verdes não terminadas
-    addHazardBarrier(20.9, 57.5, -Math.PI / 2, true); // Logo fora do portão principal
-    addHazardBarrier(-12, 61.6, Math.PI, true); // Limite sul verde
-    addHazardBarrier(-34, 61.6, Math.PI, true); // Limite sul perto do corredor
-    addHazardBarrier(-48.4, 34, Math.PI / 2, true); // Limite oeste
-    addHazardBarrier(-48.4, -22, Math.PI / 2, true); // Limite oeste fundos
-    addHazardBarrier(-29, -49.6, 0, true); // Limite norte atrás das quadras
-    addHazardBarrier(4, -49.6, 0, true); // Limite norte atrás da quadra coberta
-    addHazardBarrier(18.7, -28, -Math.PI / 2, true); // Limite leste atrás da quadra
+    // Cercado baixo de madeira demarcando o fim do mapa com visual organizado e natural
+    const addEdgeFence = (x0: number, z0: number, x1: number, z1: number) => {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.5) return;
+      const midX = (x0 + x1) / 2;
+      const midZ = (z0 + z1) / 2;
+      const horiz = Math.abs(dx) >= Math.abs(dz);
+      const railTop = B(horiz ? len : 0.07, 0.07, horiz ? 0.07 : len, 0x6b4e33, midX, 0.78, midZ, S, false);
+      const railMid = B(horiz ? len : 0.06, 0.06, horiz ? 0.06 : len, 0x6b4e33, midX, 0.42, midZ, S, false);
+      railTop.castShadow = false;
+      railMid.castShadow = false;
+      const step = 4.0;
+      const count = Math.max(2, Math.round(len / step) + 1);
+      for (let i = 0; i < count; i++) {
+        const u = i / (count - 1);
+        const px = x0 + dx * u;
+        const pz = z0 + dz * u;
+        const p = B(0.11, 0.92, 0.11, 0x563e27, px, 0, pz, S, false);
+        p.castShadow = false;
+      }
+    };
+
+    // Limites externos bem definidos
+    addEdgeFence(-48.6, 62.0, 18.9, 62.0); // Borda sul
+    addEdgeFence(-48.6, 17.6, -48.6, 62.0); // Borda oeste sul
+    addEdgeFence(-64.5, -16.0, -64.5, 17.6); // Borda oeste fundos das salas
+    addEdgeFence(-64.5, 17.6, -48.6, 17.6); // Conexão oeste
+    addEdgeFence(-48.6, -50.0, -48.6, -16.0); // Borda oeste norte
+    addEdgeFence(-48.6, -50.0, 19.1, -50.0); // Borda norte
+    addEdgeFence(19.1, -50.0, 19.1, -16.0); // Borda leste norte
+
+    // Placas "AINDA EM CONSTRUÇÃO" nos limites (placa leste afastada em x = 31.2 para nunca aparecer na entrada do portão)
+    addConstructionSign(31.2, 57.5, -Math.PI / 2, false);
+    addConstructionSign(-12, 61.9, Math.PI, true);
+    addConstructionSign(-34, 61.9, Math.PI, true);
+    addConstructionSign(-48.5, 34, Math.PI / 2, true);
+    addConstructionSign(-64.3, 0.4, Math.PI / 2, true);
+    addConstructionSign(-48.5, -26, Math.PI / 2, true);
+    addConstructionSign(-29, -49.9, 0, true);
+    addConstructionSign(4, -49.9, 0, true);
+    addConstructionSign(19.0, -28, -Math.PI / 2, true);
   }
 
-  // Sino interativo da Escola ao lado da entrada principal
-  const bellPos = { x: -23.1, z: 10.75 };
+  // Sino interativo da Escola ao lado da entrada principal (no pilar de tijolo entre as janelas)
+  const bellPos = { x: -24.1, z: 10.75 };
   const bellPivot = new THREE.Group();
   {
     const bellGroup = new THREE.Group();
@@ -2301,14 +2734,14 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     const canSpots: { x: number; y: number; z: number; hex: string; colorNum: number; roomName: string }[] = [
       { x: -17.04, y: 0.78, z: -5.0, hex: '#ef4444', colorNum: 0xef4444, roomName: 'Sala 1' },
       { x: -17.04, y: 0.78, z: 6.8, hex: '#3b82f6', colorNum: 0x3b82f6, roomName: 'Sala 2' },
-      { x: -33.0, y: 0.68, z: 38.2, hex: '#facc15', colorNum: 0xfacc15, roomName: 'Sala 3' },
-      { x: -20.6, y: 0.68, z: 38.2, hex: '#22c55e', colorNum: 0x22c55e, roomName: 'Sala 4' },
+      { x: -26.75, y: 0.68, z: 38.2, hex: '#facc15', colorNum: 0xfacc15, roomName: 'Construção' },
+      { x: -26.8, y: 0.68, z: 26.8, hex: '#22c55e', colorNum: 0x22c55e, roomName: 'Construção (Banheiro)' },
     ];
 
-    // Pequenas mesas para Sala 3 e Sala 4 apoiarem a lata de spray
+    // Pequenas mesas para apoiar 1 lata de spray em cada construção
     [
-      [-33.0, 38.2],
-      [-20.6, 38.2],
+      [-26.75, 38.2],
+      [-26.8, 26.8],
     ].forEach(([tx, tz]) => {
       const tableTop = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.06, 0.9), M(0x8a5a2b));
       tableTop.position.set(tx, 0.65, tz);
@@ -2681,65 +3114,786 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     }
 
     if (!podiumCtx) return;
-    podiumCtx.fillStyle = '#0f172a';
+    const pGrad = podiumCtx.createLinearGradient(0, 0, 0, 420);
+    pGrad.addColorStop(0, '#0a1912');
+    pGrad.addColorStop(1, '#10241b');
+    podiumCtx.fillStyle = pGrad;
     podiumCtx.fillRect(0, 0, 960, 420);
-    podiumCtx.strokeStyle = '#f59e0b';
-    podiumCtx.lineWidth = 8;
-    podiumCtx.strokeRect(12, 12, 936, 396);
 
-    podiumCtx.fillStyle = '#f8fafc';
+    // Moldura dupla dourada refinada
+    podiumCtx.strokeStyle = '#e9c46a';
+    podiumCtx.lineWidth = 7;
+    podiumCtx.strokeRect(12, 12, 936, 396);
+    podiumCtx.strokeStyle = 'rgba(233, 196, 106, 0.32)';
+    podiumCtx.lineWidth = 2;
+    podiumCtx.strokeRect(24, 24, 912, 372);
+
+    podiumCtx.fillStyle = '#f5efe2';
     podiumCtx.textAlign = 'center';
     podiumCtx.textBaseline = 'middle';
-    podiumCtx.font = 'bold 42px "Plus Jakarta Sans", Arial, sans-serif';
-    podiumCtx.fillText('PÓDIO DOS CAMPEÕES', 480, 58);
+    podiumCtx.font = '800 40px "Plus Jakarta Sans", Arial, sans-serif';
+    podiumCtx.fillText('PÓDIO DOS CAMPEÕES · TOP 3', 480, 58);
 
-    podiumCtx.fillStyle = '#94a3b8';
-    podiumCtx.font = '600 22px "Plus Jakarta Sans", Arial, sans-serif';
-    podiumCtx.fillText('Participe das atividades da escola para subir ao topo', 480, 102);
+    podiumCtx.fillStyle = '#b7d4c2';
+    podiumCtx.font = '600 20px "Plus Jakarta Sans", Arial, sans-serif';
+    podiumCtx.fillText('Classificação geral a partir do 4º lugar no painel ao lado', 480, 98);
 
     const colCoords = [
-      { idx: 1, cx: 185, label: '2º LUGAR', accent: '#cbd5e1' },
-      { idx: 0, cx: 480, label: '1º LUGAR', accent: '#fbbf24' },
-      { idx: 2, cx: 775, label: '3º LUGAR', accent: '#d97706' },
+      { idx: 1, cx: 185, label: '2º LUGAR', accent: '#cbd5e1', bg: 'rgba(148, 163, 184, 0.14)' },
+      { idx: 0, cx: 480, label: '1º LUGAR', accent: '#f5c542', bg: 'rgba(245, 197, 66, 0.18)' },
+      { idx: 2, cx: 775, label: '3º LUGAR', accent: '#d4843e', bg: 'rgba(212, 132, 62, 0.14)' },
     ];
 
     colCoords.forEach((c) => {
       const entry = top3[c.idx];
-      const boxY = c.idx === 0 ? 142 : 164;
-      const boxH = c.idx === 0 ? 236 : 214;
-      podiumCtx.fillStyle = 'rgba(30, 41, 59, 0.92)';
-      podiumCtx.fillRect(c.cx - 122, boxY, 244, boxH);
+      const isFirst = c.idx === 0;
+      const boxY = isFirst ? 132 : 162;
+      const boxH = isFirst ? 248 : 218;
+      const boxW = isFirst ? 268 : 238;
+      podiumCtx.fillStyle = 'rgba(7, 17, 12, 0.88)';
+      podiumCtx.fillRect(c.cx - boxW / 2, boxY, boxW, boxH);
+      podiumCtx.fillStyle = c.bg;
+      podiumCtx.fillRect(c.cx - boxW / 2, boxY, boxW, isFirst ? 60 : 52);
       podiumCtx.strokeStyle = c.accent;
-      podiumCtx.lineWidth = 4;
-      podiumCtx.strokeRect(c.cx - 122, boxY, 244, boxH);
+      podiumCtx.lineWidth = isFirst ? 5 : 3.5;
+      podiumCtx.strokeRect(c.cx - boxW / 2, boxY, boxW, boxH);
 
       podiumCtx.fillStyle = c.accent;
-      podiumCtx.font = 'bold 26px "Plus Jakarta Sans", Arial, sans-serif';
-      podiumCtx.fillText(c.label, c.cx, boxY + 38);
+      podiumCtx.font = isFirst
+        ? '800 28px "Plus Jakarta Sans", Arial, sans-serif'
+        : '800 24px "Plus Jakarta Sans", Arial, sans-serif';
+      podiumCtx.fillText(isFirst ? '★  1º LUGAR  ★' : c.label, c.cx, boxY + (isFirst ? 31 : 27));
 
       if (entry) {
         podiumCtx.fillStyle = entry.color || '#3b82f6';
         podiumCtx.beginPath();
-        podiumCtx.arc(c.cx, boxY + 94, 24, 0, Math.PI * 2);
+        podiumCtx.arc(c.cx, boxY + (isFirst ? 104 : 96), isFirst ? 27 : 22, 0, Math.PI * 2);
         podiumCtx.fill();
+        podiumCtx.strokeStyle = c.accent;
+        podiumCtx.lineWidth = 3;
+        podiumCtx.stroke();
 
         podiumCtx.fillStyle = '#ffffff';
-        podiumCtx.font = 'bold 28px "Plus Jakarta Sans", Arial, sans-serif';
-        podiumCtx.fillText(entry.name.slice(0, 14), c.cx, boxY + 148);
+        podiumCtx.font = isFirst
+          ? '800 30px "Plus Jakarta Sans", Arial, sans-serif'
+          : '700 26px "Plus Jakarta Sans", Arial, sans-serif';
+        podiumCtx.fillText(entry.name.slice(0, 14), c.cx, boxY + (isFirst ? 160 : 146));
 
-        podiumCtx.fillStyle = '#fde68a';
-        podiumCtx.font = 'bold 26px "Plus Jakarta Sans", Arial, sans-serif';
-        podiumCtx.fillText(`${entry.score} pts`, c.cx, boxY + 188);
+        podiumCtx.fillStyle = isFirst ? '#fde68a' : '#d6e8dc';
+        podiumCtx.font = isFirst
+          ? '800 29px "Plus Jakarta Sans", Arial, sans-serif'
+          : '700 24px "Plus Jakarta Sans", Arial, sans-serif';
+        podiumCtx.fillText(`${entry.score} pts`, c.cx, boxY + (isFirst ? 206 : 186));
       } else {
-        podiumCtx.fillStyle = '#64748b';
-        podiumCtx.font = '600 24px "Plus Jakarta Sans", Arial, sans-serif';
-        podiumCtx.fillText('Vaga livre', c.cx, boxY + 132);
+        podiumCtx.fillStyle = '#739180';
+        podiumCtx.font = '600 22px "Plus Jakarta Sans", Arial, sans-serif';
+        podiumCtx.fillText('Vaga livre', c.cx, boxY + (isFirst ? 148 : 132));
       }
     });
 
     podiumTex.needsUpdate = true;
   };
   updatePodium([]);
+
+  // Painel Lateral 3D de Classificação Geral (4º lugar em diante) — integrado ao lado do Pódio
+  const rankingCanvas = document.createElement('canvas');
+  rankingCanvas.width = 768;
+  rankingCanvas.height = 960;
+  const rankingCtx = rankingCanvas.getContext('2d');
+  const rankingTex = new THREE.CanvasTexture(rankingCanvas);
+  rankingTex.colorSpace = THREE.SRGBColorSpace;
+  rankingTex.anisotropy = 4;
+
+  let rankingBoardHit!: THREE.Mesh;
+  {
+    const rbGroup = new THREE.Group();
+    rbGroup.userData.noMerge = true;
+    rbGroup.position.set(
+      RECOGNITION_AREA_POS.rankingBoard.x,
+      0,
+      RECOGNITION_AREA_POS.rankingBoard.z
+    );
+    rbGroup.rotation.y = -Math.PI / 2; // Virado para o pátio (-X)
+    S.add(rbGroup);
+
+    // Base discreta alinhada com o pódio
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0x16261e, roughness: 0.78 });
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x0f1f17,
+      roughness: 0.55,
+      metalness: 0.2,
+    });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xe9c46a,
+      roughness: 0.35,
+      metalness: 0.45,
+    });
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(3.25, 0.14, 0.72), curbMat);
+    curb.position.set(0, 0.07, -0.05);
+    curb.receiveShadow = true;
+    curb.castShadow = true;
+    rbGroup.add(curb);
+
+    // Suportes verticais laterais
+    [-1.44, 1.44].forEach((lx) => {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.11, 3.12, 0.14), frameMat);
+      post.position.set(lx, 1.7, -0.32);
+      post.castShadow = true;
+      rbGroup.add(post);
+    });
+
+    // Corpo do painel
+    const back = new THREE.Mesh(new THREE.BoxGeometry(2.96, 2.74, 0.1), frameMat);
+    back.position.set(0, 1.88, -0.32);
+    back.castShadow = true;
+    back.receiveShadow = true;
+    rbGroup.add(back);
+
+    const topTrim = new THREE.Mesh(new THREE.BoxGeometry(3.16, 0.09, 0.18), goldMat);
+    topTrim.position.set(0, 3.29, -0.32);
+    rbGroup.add(topTrim);
+
+    const botTrim = new THREE.Mesh(new THREE.BoxGeometry(3.06, 0.06, 0.14), goldMat);
+    botTrim.position.set(0, 0.5, -0.32);
+    rbGroup.add(botTrim);
+
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.74, 2.52),
+      new THREE.MeshBasicMaterial({
+        map: rankingTex,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    );
+    face.position.set(0, 1.88, -0.26);
+    rbGroup.add(face);
+
+    // Caixa invisível de clique/raycast
+    rankingBoardHit = new THREE.Mesh(
+      new THREE.BoxGeometry(3.1, 3.1, 0.5),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+    );
+    rankingBoardHit.position.set(0, 1.75, -0.18);
+    rankingBoardHit.userData.rankingBoard = true;
+    rbGroup.add(rankingBoardHit);
+
+    col(17.85, 18.92, 37.5, 40.9, 0, 3.2);
+  }
+
+  const updateRankingBoard = (entriesFrom4th: PodiumEntryVisual[], totalCount: number) => {
+    if (!rankingCtx) return;
+    const W = 768;
+    const H = 960;
+    const g = rankingCtx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0a1912');
+    g.addColorStop(1, '#10241b');
+    rankingCtx.fillStyle = g;
+    rankingCtx.fillRect(0, 0, W, H);
+
+    rankingCtx.strokeStyle = '#e9c46a';
+    rankingCtx.lineWidth = 6;
+    rankingCtx.strokeRect(14, 14, W - 28, H - 28);
+
+    // Cabeçalho
+    rankingCtx.fillStyle = 'rgba(233, 196, 106, 0.12)';
+    rankingCtx.fillRect(22, 22, W - 44, 114);
+
+    rankingCtx.fillStyle = '#e9c46a';
+    rankingCtx.textAlign = 'center';
+    rankingCtx.textBaseline = 'middle';
+    rankingCtx.font = '800 32px "Plus Jakarta Sans", Arial, sans-serif';
+    rankingCtx.fillText('CLASSIFICAÇÃO GERAL', W / 2, 62);
+
+    rankingCtx.fillStyle = '#cde2d5';
+    rankingCtx.font = '600 20px "Plus Jakarta Sans", Arial, sans-serif';
+    const sub =
+      totalCount > 0
+        ? `A partir do 4º lugar · ${totalCount} participante${totalCount === 1 ? '' : 's'}`
+        : 'A partir do 4º lugar · Ranking em tempo real';
+    rankingCtx.fillText(sub, W / 2, 102);
+
+    // Linha divisória
+    rankingCtx.fillStyle = 'rgba(134, 239, 172, 0.25)';
+    rankingCtx.fillRect(36, 144, W - 72, 2);
+
+    if (entriesFrom4th.length === 0) {
+      rankingCtx.fillStyle = '#8fb39d';
+      rankingCtx.font = '700 26px "Plus Jakarta Sans", Arial, sans-serif';
+      rankingCtx.fillText('Ainda não há participantes', W / 2, 430);
+      rankingCtx.fillText('a partir do 4º lugar.', W / 2, 470);
+      rankingCtx.fillStyle = '#6d8f7b';
+      rankingCtx.font = '500 21px "Plus Jakarta Sans", Arial, sans-serif';
+      rankingCtx.fillText('Conforme novos jogadores pontuarem,', W / 2, 540);
+      rankingCtx.fillText('a tabela é atualizada automaticamente.', W / 2, 574);
+    } else {
+      const maxVisible = 10;
+      const shown = entriesFrom4th.slice(0, maxVisible);
+      const startY = 172;
+      const rowH = 68;
+      shown.forEach((entry, i) => {
+        const rank = i + 4;
+        const y = startY + i * rowH;
+        rankingCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(255,255,255,0.015)';
+        rankingCtx.fillRect(36, y, W - 72, rowH - 8);
+
+        // Posição
+        rankingCtx.fillStyle = '#e9c46a';
+        rankingCtx.textAlign = 'left';
+        rankingCtx.font = '800 26px "Plus Jakarta Sans", Arial, sans-serif';
+        rankingCtx.fillText(`${rank}º`, 58, y + (rowH - 8) / 2);
+
+        // Cor do participante
+        rankingCtx.fillStyle = entry.color || '#3b82f6';
+        rankingCtx.beginPath();
+        rankingCtx.arc(138, y + (rowH - 8) / 2, 14, 0, Math.PI * 2);
+        rankingCtx.fill();
+
+        // Nome
+        rankingCtx.fillStyle = '#f5efe2';
+        rankingCtx.font = '700 26px "Plus Jakarta Sans", Arial, sans-serif';
+        rankingCtx.fillText(entry.name.slice(0, 18), 170, y + (rowH - 8) / 2);
+
+        // Pontuação
+        rankingCtx.fillStyle = '#86efac';
+        rankingCtx.textAlign = 'right';
+        rankingCtx.font = '800 26px "Plus Jakarta Sans", Arial, sans-serif';
+        rankingCtx.fillText(`${entry.score} pts`, W - 58, y + (rowH - 8) / 2);
+      });
+
+      if (entriesFrom4th.length > maxVisible) {
+        const more = entriesFrom4th.length - maxVisible;
+        rankingCtx.fillStyle = '#cde2d5';
+        rankingCtx.textAlign = 'center';
+        rankingCtx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+        rankingCtx.fillText(
+          `+ ${more} participante${more === 1 ? '' : 's'} na lista completa`,
+          W / 2,
+          866
+        );
+      }
+    }
+
+    // Rodapé interativo
+    rankingCtx.fillStyle = 'rgba(134, 239, 172, 0.14)';
+    rankingCtx.fillRect(36, H - 72, W - 72, 44);
+    rankingCtx.fillStyle = '#f5efe2';
+    rankingCtx.textAlign = 'center';
+    rankingCtx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+    rankingCtx.fillText('Aperte E ou clique para abrir e rolar a tabela', W / 2, H - 50);
+
+    rankingTex.needsUpdate = true;
+  };
+  updateRankingBoard([], 0);
+
+  // Galeria de Homenagem aos Professores — "NOSSA HOMENAGEM A QUEM NOS ENSINOU"
+  // Estrutura preparada ao lado do Pódio e do Ranking (sem avatares ou nomes fictícios até o envio das fotos reais).
+  let teacherGalleryHit!: THREE.Mesh;
+  const teacherWaveTargets: Array<{ armPivot: THREE.Object3D; phase: number }> = [];
+  {
+    const tgGroup = new THREE.Group();
+    tgGroup.userData.noMerge = true;
+    tgGroup.position.set(
+      RECOGNITION_AREA_POS.teacherGallery.x,
+      0,
+      RECOGNITION_AREA_POS.teacherGallery.z
+    );
+    tgGroup.rotation.y = -Math.PI / 2; // Virado para o pátio (-X)
+    S.add(tgGroup);
+
+    const deckStoneMat = new THREE.MeshStandardMaterial({ color: 0x22362a, roughness: 0.78 });
+    const deckFloorMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.85 });
+    const wallPanelMat = new THREE.MeshStandardMaterial({ color: 0x0f2118, roughness: 0.68 });
+    const woodTrimMat = new THREE.MeshStandardMaterial({ color: 0x6e4726, roughness: 0.76 });
+    const goldTrimMat = new THREE.MeshStandardMaterial({
+      color: 0xe9c46a,
+      roughness: 0.36,
+      metalness: 0.42,
+    });
+    const pedBaseMat = new THREE.MeshStandardMaterial({ color: 0x2a4033, roughness: 0.68 });
+    const pedTopMat = new THREE.MeshStandardMaterial({ color: 0xd9cdb6, roughness: 0.62 });
+    const soilMat = new THREE.MeshStandardMaterial({ color: 0x3b2616, roughness: 0.95 });
+    const leafMatA = new THREE.MeshStandardMaterial({ color: 0x2f7035, roughness: 0.82 });
+    const leafMatB = new THREE.MeshStandardMaterial({ color: 0x4b9446, roughness: 0.8 });
+
+    // Piso acolhedor nivelado ao solo (sem z-fighting)
+    const deckBorder = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.06, 2.7), deckStoneMat);
+    deckBorder.position.set(0, 0.03, 0);
+    deckBorder.receiveShadow = true;
+    tgGroup.add(deckBorder);
+
+    const deckInner = new THREE.Mesh(new THREE.BoxGeometry(10.16, 0.04, 2.34), deckFloorMat);
+    deckInner.position.set(0, 0.055, 0.06);
+    deckInner.receiveShadow = true;
+    tgGroup.add(deckInner);
+
+    // Painel arquitetônico de fundo encostado ao muro leste
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.1, 3.25, 0.16), wallPanelMat);
+    backWall.position.set(0, 1.68, -1.16);
+    backWall.castShadow = true;
+    backWall.receiveShadow = true;
+    tgGroup.add(backWall);
+
+    // Pilastras de madeira dividindo o espaço com harmonia
+    [-4.95, -1.78, 1.78, 4.95].forEach((lx) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.45, 0.28), woodTrimMat);
+      pil.position.set(lx, 1.78, -1.12);
+      pil.castShadow = true;
+      tgGroup.add(pil);
+    });
+
+    // Cornija superior com filete dourado
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(10.45, 0.16, 0.42), woodTrimMat);
+    cornice.position.set(0, 3.48, -1.06);
+    cornice.castShadow = true;
+    tgGroup.add(cornice);
+
+    const goldLine = new THREE.Mesh(new THREE.BoxGeometry(10.22, 0.05, 0.12), goldTrimMat);
+    goldLine.position.set(0, 3.36, -0.96);
+    tgGroup.add(goldLine);
+
+    // Título superior: NOSSA HOMENAGEM A QUEM NOS ENSINOU
+    const titleCv = document.createElement('canvas');
+    titleCv.width = 1024;
+    titleCv.height = 128;
+    const titleCtx = titleCv.getContext('2d');
+    if (titleCtx) {
+      titleCtx.fillStyle = '#0b1b13';
+      titleCtx.fillRect(0, 0, 1024, 128);
+      titleCtx.strokeStyle = '#e9c46a';
+      titleCtx.lineWidth = 5;
+      titleCtx.strokeRect(8, 8, 1008, 112);
+      titleCtx.fillStyle = '#f5efe2';
+      titleCtx.textAlign = 'center';
+      titleCtx.textBaseline = 'middle';
+      titleCtx.font = '800 38px "Plus Jakarta Sans", Arial, sans-serif';
+      titleCtx.fillText(TEACHER_TRIBUTE_TITLE, 512, 65);
+    }
+    const titleTex = new THREE.CanvasTexture(titleCv);
+    titleTex.colorSpace = THREE.SRGBColorSpace;
+    titleTex.anisotropy = 4;
+    const titleSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(7.2, 0.62),
+      new THREE.MeshBasicMaterial({
+        map: titleTex,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    );
+    titleSign.position.set(0, 2.94, -1.06);
+    tgGroup.add(titleSign);
+
+    // Placa central de agradecimento com a mensagem oficial completa
+    const wrapCanvasLines = (
+      ctx: CanvasRenderingContext2D,
+      text: string,
+      maxWidth: number
+    ): string[] => {
+      const words = text.split(' ');
+      const lines: string[] = [];
+      let cur = '';
+      for (const w of words) {
+        const test = cur ? `${cur} ${w}` : w;
+        if (ctx.measureText(test).width > maxWidth && cur) {
+          lines.push(cur);
+          cur = w;
+        } else {
+          cur = test;
+        }
+      }
+      if (cur) lines.push(cur);
+      return lines;
+    };
+
+    const plaqueCv = document.createElement('canvas');
+    plaqueCv.width = 960;
+    plaqueCv.height = 540;
+    const plaqueCtx = plaqueCv.getContext('2d');
+    if (plaqueCtx) {
+      const pg = plaqueCtx.createLinearGradient(0, 0, 0, 540);
+      pg.addColorStop(0, '#f5efe2');
+      pg.addColorStop(1, '#e8dec8');
+      plaqueCtx.fillStyle = pg;
+      plaqueCtx.fillRect(0, 0, 960, 540);
+
+      plaqueCtx.strokeStyle = '#6e4726';
+      plaqueCtx.lineWidth = 14;
+      plaqueCtx.strokeRect(10, 10, 940, 520);
+      plaqueCtx.strokeStyle = '#c99c41';
+      plaqueCtx.lineWidth = 4;
+      plaqueCtx.strokeRect(26, 26, 908, 488);
+
+      plaqueCtx.fillStyle = '#1b3d2b';
+      plaqueCtx.textAlign = 'center';
+      plaqueCtx.textBaseline = 'middle';
+      plaqueCtx.font = '800 28px "Plus Jakarta Sans", Arial, sans-serif';
+      plaqueCtx.fillText('MENSAGEM DE GRATIDÃO', 480, 74);
+
+      plaqueCtx.fillStyle = '#c99c41';
+      plaqueCtx.fillRect(350, 98, 260, 4);
+
+      plaqueCtx.fillStyle = '#1f2923';
+      plaqueCtx.font = '600 27px Georgia, "Times New Roman", serif';
+      const lines = wrapCanvasLines(plaqueCtx, `“${TEACHER_TRIBUTE_MESSAGE}”`, 810);
+      const lineH = 42;
+      const startY = 278 - ((lines.length - 1) * lineH) / 2;
+      lines.forEach((ln, idx) => {
+        plaqueCtx.fillText(ln, 480, startY + idx * lineH);
+      });
+
+      plaqueCtx.fillStyle = '#2d5a41';
+      plaqueCtx.font = '700 20px "Plus Jakarta Sans", Arial, sans-serif';
+      plaqueCtx.fillText('1º A Agro · 1º B Agro · Aperte E para ler em destaque', 480, 482);
+    }
+    const plaqueTex = new THREE.CanvasTexture(plaqueCv);
+    plaqueTex.colorSpace = THREE.SRGBColorSpace;
+    plaqueTex.anisotropy = 4;
+
+    const plaqueFrame = new THREE.Mesh(new THREE.BoxGeometry(3.16, 1.82, 0.1), woodTrimMat);
+    plaqueFrame.position.set(0, 1.56, -1.04);
+    plaqueFrame.castShadow = true;
+    tgGroup.add(plaqueFrame);
+
+    const plaqueFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.0, 1.68),
+      new THREE.MeshBasicMaterial({
+        map: plaqueTex,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      })
+    );
+    plaqueFace.position.set(0, 1.56, -0.98);
+    tgGroup.add(plaqueFace);
+
+    // 4 nichos lado a lado (0 e 1 à esquerda da placa central; 2 e 3 à direita)
+    // Proporção 3:4 alinhada às fotografias reais dos professores (sem distorção).
+    const slotXs = [-4.08, -2.56, 2.56, 4.08].slice(0, TEACHER_TRIBUTE_RESERVED_SLOTS);
+    const makeReservedFrameTex = (num: number, loadingName?: string) => {
+      const cv = document.createElement('canvas');
+      cv.width = 384;
+      cv.height = 512;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#152b20';
+        ctx.fillRect(0, 0, 384, 512);
+        ctx.strokeStyle = 'rgba(233, 196, 106, 0.55)';
+        ctx.lineWidth = 6;
+        ctx.setLineDash(loadingName ? [] : [12, 10]);
+        ctx.strokeRect(24, 24, 336, 464);
+        ctx.setLineDash([]);
+
+        ctx.strokeStyle = 'rgba(245, 239, 226, 0.45)';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(192, 184, 42, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(192, 298, 74, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+
+        ctx.fillStyle = '#e9c46a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 24px "Plus Jakarta Sans", Arial, sans-serif';
+        ctx.fillText(loadingName ? loadingName.toUpperCase() : `HOMENAGEM ${num}`, 192, 356);
+
+        ctx.fillStyle = '#cde2d5';
+        ctx.font = '600 18px "Plus Jakarta Sans", Arial, sans-serif';
+        if (loadingName) {
+          ctx.fillText('Carregando fotografia...', 192, 394);
+        } else {
+          ctx.fillText('Espaço reservado para', 192, 392);
+          ctx.fillText('próxima fotografia', 192, 418);
+        }
+      }
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    };
+
+    const makeTeacherNameplateTex = (name: string, role?: string) => {
+      const cv = document.createElement('canvas');
+      cv.width = 512;
+      cv.height = 128;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#0b1b13';
+        ctx.fillRect(0, 0, 512, 128);
+        ctx.strokeStyle = '#e9c46a';
+        ctx.lineWidth = 6;
+        ctx.strokeRect(6, 6, 500, 116);
+        ctx.fillStyle = '#f5efe2';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = '800 44px "Plus Jakarta Sans", Arial, sans-serif';
+        ctx.fillText(name, 256, role ? 50 : 64);
+        if (role) {
+          ctx.fillStyle = '#e9c46a';
+          ctx.font = '700 22px "Plus Jakarta Sans", Arial, sans-serif';
+          ctx.fillText(role.toUpperCase(), 256, 94);
+        }
+      }
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    };
+
+    slotXs.forEach((sx, idx) => {
+      const teacher = TEACHER_TRIBUTES.find((t) => t.slotIndex === idx);
+
+      // Moldura vertical 3:4 na parede
+      const frameY = 1.92;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.98, 1.26, 0.08), woodTrimMat);
+      frame.position.set(sx, frameY, -1.04);
+      frame.castShadow = true;
+      tgGroup.add(frame);
+
+      const innerGold = new THREE.Mesh(new THREE.BoxGeometry(0.90, 1.18, 0.02), goldTrimMat);
+      innerGold.position.set(sx, frameY, -1.0);
+      tgGroup.add(innerGold);
+
+      const photoMat = new THREE.MeshBasicMaterial({
+        map: makeReservedFrameTex(idx + 1, teacher?.name),
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const photoPlane = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 1.12), photoMat);
+      photoPlane.position.set(sx, frameY, -0.98);
+      tgGroup.add(photoPlane);
+
+      if (teacher) {
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => {
+          const cw = 768;
+          const ch = 1024;
+          const cv = document.createElement('canvas');
+          cv.width = cw;
+          cv.height = ch;
+          const ctx = cv.getContext('2d');
+          if (!ctx) return;
+          ctx.fillStyle = '#102118';
+          ctx.fillRect(0, 0, cw, ch);
+
+          // Cover crop ancorado ao topo (preserva sempre o rosto e sem distorção)
+          const iw = img.naturalWidth || cw;
+          const ih = img.naturalHeight || ch;
+          const scale = Math.max(cw / iw, ch / ih);
+          const sw = cw / scale;
+          const sh = ch / scale;
+          const sxCrop = Math.max(0, (iw - sw) / 2);
+          const syCrop = Math.max(0, (ih - sh) * 0.12);
+          ctx.drawImage(img, sxCrop, syCrop, sw, sh, 0, 0, cw, ch);
+
+          // Filete interno suave de acabamento
+          ctx.strokeStyle = 'rgba(233, 196, 106, 0.35)';
+          ctx.lineWidth = 6;
+          ctx.strokeRect(3, 3, cw - 6, ch - 6);
+
+          const tex = new THREE.CanvasTexture(cv);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.anisotropy = 4;
+          tex.needsUpdate = true;
+          const oldMap = photoMat.map;
+          photoMat.map = tex;
+          photoMat.needsUpdate = true;
+          oldMap?.dispose();
+        };
+        img.src = teacher.photoUrl;
+
+        // Plaqueta dourada com o nome da professora logo abaixo da moldura
+        const plateBack = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.24, 0.04), goldTrimMat);
+        plateBack.position.set(sx, 1.10, -1.04);
+        tgGroup.add(plateBack);
+
+        const plateFace = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.88, 0.21),
+          new THREE.MeshBasicMaterial({
+            map: makeTeacherNameplateTex(teacher.name, teacher.role),
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+          })
+        );
+        plateFace.position.set(sx, 1.10, -1.015);
+        tgGroup.add(plateFace);
+      }
+
+      // Pedestal baixo elegante sob cada nicho
+      const pedBase = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.24, 0.72), pedBaseMat);
+      pedBase.position.set(sx, 0.19, -0.58);
+      pedBase.castShadow = true;
+      pedBase.receiveShadow = true;
+      tgGroup.add(pedBase);
+
+      const pedTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.78), pedTopMat);
+      pedTop.position.set(sx, 0.33, -0.58);
+      pedTop.receiveShadow = true;
+      tgGroup.add(pedTop);
+    });
+
+    // Jardineiras laterais discretas para acolhimento visual
+    [-4.9, 4.9].forEach((px, idx) => {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.76), woodTrimMat);
+      box.position.set(px, 0.28, 0.56);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      tgGroup.add(box);
+
+      const soil = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.06, 0.64), soilMat);
+      soil.position.set(px, 0.5, 0.56);
+      tgGroup.add(soil);
+
+      const bushA = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.32, 0),
+        idx === 0 ? leafMatA : leafMatB
+      );
+      bushA.position.set(px, 0.76, 0.56);
+      bushA.castShadow = true;
+      tgGroup.add(bushA);
+
+      const bushB = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.22, 0),
+        idx === 0 ? leafMatB : leafMatA
+      );
+      bushB.position.set(px + (idx === 0 ? 0.16 : -0.16), 0.68, 0.64);
+      tgGroup.add(bushB);
+    });
+
+    // Hitbox invisível para clique/toque direto
+    teacherGalleryHit = new THREE.Mesh(
+      new THREE.BoxGeometry(10.0, 3.2, 0.9),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+    );
+    teacherGalleryHit.position.set(0, 1.7, -0.82);
+    teacherGalleryHit.userData.teacherGallery = true;
+    tgGroup.add(teacherGalleryHit);
+
+    // Colisor apenas no fundo/pedestais, mantendo circulação livre sobre o piso frontal
+    col(17.7, 18.95, 24.5, 35.1, 0, 3.4);
+  }
+
+  // Trilha 3D de mini setinhas no chão guiando o jogador pelo caminho real até o destino (+Z local = frente)
+  const gpsTrail: WorldRefs['gpsTrail'] = [];
+  {
+    const chevShape = new THREE.Shape();
+    // Chevron simétrico em 2D: após rotateX(+PI/2), +y vira +Z (ponta frontal exata)
+    chevShape.moveTo(0, 0.22);
+    chevShape.lineTo(0.24, -0.06);
+    chevShape.lineTo(0.145, -0.15);
+    chevShape.lineTo(0, 0.02);
+    chevShape.lineTo(-0.145, -0.15);
+    chevShape.lineTo(-0.24, -0.06);
+    chevShape.closePath();
+
+    const chevGeo = new THREE.ShapeGeometry(chevShape);
+    chevGeo.rotateX(Math.PI / 2);
+
+    const tipShape = new THREE.Shape();
+    tipShape.moveTo(0, 0.175);
+    tipShape.lineTo(0.11, 0.045);
+    tipShape.lineTo(0, 0.09);
+    tipShape.lineTo(-0.11, 0.045);
+    tipShape.closePath();
+    const tipGeo = new THREE.ShapeGeometry(tipShape);
+    tipGeo.rotateX(Math.PI / 2);
+    tipGeo.translate(0, 0.008, 0);
+
+    const rimGeo = chevGeo.clone();
+    rimGeo.scale(1.16, 1, 1.16);
+    rimGeo.translate(0, -0.006, 0);
+
+    const TRAIL_COUNT = 18;
+    for (let i = 0; i < TRAIL_COUNT; i++) {
+      const g = new THREE.Group();
+      g.userData.noMerge = true;
+      g.visible = false;
+
+      const rimMat = new THREE.MeshBasicMaterial({
+        color: 0x09160f,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x4ade80,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      const tipMat = new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      });
+
+      const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+      rimMesh.renderOrder = 7;
+      const bodyMesh = new THREE.Mesh(chevGeo, mat);
+      bodyMesh.renderOrder = 8;
+      const tipMesh = new THREE.Mesh(tipGeo, tipMat);
+      tipMesh.renderOrder = 9;
+
+      g.add(rimMesh, bodyMesh, tipMesh);
+      S.add(g);
+      gpsTrail.push({ g, mat, tipMat, rimMat });
+    }
+  }
+
+  const gpsBeacon = new THREE.Group();
+  gpsBeacon.userData.noMerge = true;
+  gpsBeacon.visible = false;
+  {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0x86efac,
+      transparent: true,
+      opacity: 0.18,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.26, 4.4, 12, 1, true), beamMat);
+    beam.position.y = 2.2;
+    const diamondMat = new THREE.MeshBasicMaterial({
+      color: 0xe9c46a,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const diamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.32, 0), diamondMat);
+    diamond.scale.set(0.85, 1.35, 0.85);
+    diamond.position.y = 3.25;
+    diamond.name = 'gpsDiamond';
+
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.62, 24), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    ring.name = 'gpsRing';
+
+    gpsBeacon.add(beam, diamond, ring);
+    gpsBeacon.renderOrder = 6;
+    S.add(gpsBeacon);
+  }
 
   // 6 Sementes Douradas escondidas pela escola
   const goldenSeeds: GoldenSeedRef[] = [];
@@ -3550,6 +4704,9 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     // Escolha de time/posição nas 2 quadras
     addFloatingMarker(-24.0, -21.2, 1.7, '#facc15', 'E', 11);
     addFloatingMarker(-36.5, -21.6, 1.7, '#facc15', 'E', 11);
+    // Painel lateral de Classificação Geral (4º em diante) e Galeria dos Professores
+    addFloatingMarker(17.35, RECOGNITION_AREA_POS.rankingBoard.z, 2.08, '#e9c46a', 'E', 12, 0.48);
+    addFloatingMarker(15.95, RECOGNITION_AREA_POS.teacherGallery.z, 2.15, '#86efac', 'E', 13, 0.5);
   }
 
   return {
@@ -3563,6 +4720,12 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     updateChalkboardText,
     updateExhibitionImage,
     updatePodium,
+    updateRankingBoard,
+    rankingBoardHit,
+    teacherGalleryHit,
+    gpsTrail,
+    gpsBeacon,
+    teacherWaveTargets,
     compostPos,
     bellPos,
     bellPivot,

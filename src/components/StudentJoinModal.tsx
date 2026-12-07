@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
@@ -64,14 +64,19 @@ export function StudentJoinModal({
   const [skinColor, setSkinColor] = useState(initialSkinColor);
   const [gender, setGender] = useState<AvatarGender>(initialGender);
 
-  // Reset to Step 1 every time the modal opens
+  const wasOpenRef = useRef(false);
+
+  // Initialize state and reset to Step 1 ONLY when transitioning from closed -> open,
+  // so selecting a gender, skin tone, or shirt color never kicks the player back to Step 1.
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setStep('gender');
+      setName('');
       setColor(initialColor);
       setSkinColor(initialSkinColor);
       setGender(initialGender);
     }
+    wasOpenRef.current = open;
   }, [open, initialColor, initialSkinColor, initialGender]);
 
   if (!open) return null;

@@ -19,6 +19,7 @@ import {
   Loader2,
   Lock,
   Megaphone,
+  MonitorPlay,
   Moon,
   Music,
   Paintbrush,
@@ -48,39 +49,16 @@ import {
   AdminTestId,
   AdminWorldState,
   AvatarPose,
-  isTrustedArtworkUrl,
-  isTrustedPreviewAudioUrl,
   MultiplayerPlayer,
-  parseSpotifyUrl,
-  parseYouTubeUrl,
   RoomMusicState,
   SkyPreset,
-  SPOTIFY_STATIONS,
 } from '../scene/data';
 import { EngineHudState } from '../scene/HortaEngine';
+import { RadioStateSnapshot } from '../shared/radioCatalog';
+import type { DirectRadioPlayerStatusInfo } from '../scene/directRadioPlayer';
+import { RadioAdminTab } from './RadioAdminTab';
 
 export type AdminTab = 'poderes' | 'mundo' | 'musica' | 'eventos' | 'testes' | 'turma';
-
-interface MusicSearchResult {
-  id: string;
-  title: string;
-  artist: string;
-  subtitle: string;
-  audioUrl: string;
-  artworkUrl?: string;
-  durationMs: number;
-}
-
-const QUICK_MUSIC_SUGGESTIONS = [
-  'Legião Urbana',
-  'Charlie Brown Jr',
-  'MPB',
-  'Sertanejo',
-  'Tim Maia',
-  'Queen',
-  'Linkin Park',
-  'Jorge e Mateus',
-];
 
 export type AdminMusicDraft = Omit<RoomMusicState, 'id' | 'setBy' | 'setAt'>;
 
@@ -90,10 +68,13 @@ interface AdminGodModalProps {
   onClose: () => void;
   hud: EngineHudState;
   adminWorld: AdminWorldState;
+  radio: RadioStateSnapshot;
+  playerStatus: DirectRadioPlayerStatusInfo;
   players: MultiplayerPlayer[];
   selfId: string | null;
   getAdminToken: () => string | null;
-  onSetMusic: (music: AdminMusicDraft | null, broadcastToRoom: boolean) => void;
+  onRadioAction: (action: string, payload?: Record<string, unknown>) => void;
+  onNotify?: (msg: string) => void;
   onToggleFly: () => void;
   onToggleNoclip: () => void;
   onToggleSuperJump: () => void;
@@ -103,6 +84,7 @@ interface AdminGodModalProps {
   onAction: (action: string, payload?: Record<string, unknown>) => void;
   onRunTest: (testId: AdminTestId) => void;
   onTeleportTo: (x: number, z: number) => void;
+  onOpenParentsShowcase?: () => void;
 }
 
 const DM_TELEPORT_SPOTS: { id: string; label: string; x: number; z: number }[] = [
@@ -111,12 +93,13 @@ const DM_TELEPORT_SPOTS: { id: string; label: string; x: number; z: number }[] =
   { id: 'nicho', label: 'Nicho 2 Portas (Corredor)', x: -46.8, z: 0.4 },
   { id: 'coordenacao', label: 'Coordenação de Pátio', x: -50.8, z: 7.4 },
   { id: 'fundos_salas', label: 'Janelas Fundos (Oeste)', x: -62.4, z: 0.4 },
-  { id: 'horta', label: 'Horta Principal', x: 5.2, z: 0.4 },
+  { id: 'horta', label: 'Horta', x: 5.2, z: 0.4 },
   { id: 'sala1', label: 'Sala 1 (Ampliada)', x: -20.5, z: -5.5 },
   { id: 'quadra', label: 'Quadra Coberta', x: -6.0, z: -32.0 },
   { id: 'mini', label: 'Mini Campo', x: -36.5, z: -33.0 },
+  { id: 'professores', label: 'Homenagem aos Professores', x: 10.6, z: 29.8 },
   { id: 'podium', label: 'Pódio dos Campeões', x: 14.2, z: 44.5 },
-  { id: 'torre', label: 'Torre de Água', x: 8.8, z: 6.2 },
+  { id: 'torre', label: "Caixa d'Água", x: 8.8, z: 6.2 },
 ];
 
 const MASS_POSES: { pose: AvatarPose; label: string }[] = [
@@ -133,10 +116,13 @@ export function AdminGodModal({
   onClose,
   hud,
   adminWorld,
+  radio,
+  playerStatus,
   players,
   selfId,
   getAdminToken,
-  onSetMusic,
+  onRadioAction,
+  onNotify,
   onToggleFly,
   onToggleNoclip,
   onToggleSuperJump,
@@ -146,21 +132,11 @@ export function AdminGodModal({
   onAction,
   onRunTest,
   onTeleportTo,
+  onOpenParentsShowcase,
 }: AdminGodModalProps) {
   const [tab, setTab] = useState<AdminTab>('poderes');
   const [announceInput, setAnnounceInput] = useState('');
   const [chalkInput, setChalkInput] = useState(adminWorld.chalkboardText || '');
-
-  // Admin-only DJ Music state (link + search)
-  const [broadcastMusic, setBroadcastMusic] = useState(true);
-  const [musicLinkInput, setMusicLinkInput] = useState('');
-  const [musicLinkLoading, setMusicLinkLoading] = useState(false);
-  const [musicLinkError, setMusicLinkError] = useState<string | null>(null);
-  const [musicQuery, setMusicQuery] = useState('');
-  const [musicSearching, setMusicSearching] = useState(false);
-  const [musicSearchError, setMusicSearchError] = useState<string | null>(null);
-  const [musicResults, setMusicResults] = useState<MusicSearchResult[]>([]);
-  const [hasSearched, setHasSearched] = useState(false);
 
   useEffect(() => {
     if (open && initialTab) {
@@ -174,163 +150,6 @@ export function AdminGodModal({
     onRunTest(id);
     if (!keepOpen) onClose();
   };
-
-  const handlePlayMusicLink = async () => {
-    const raw = musicLinkInput.trim();
-    if (!raw) return;
-    setMusicLinkError(null);
-
-    const localSp = parseSpotifyUrl(raw);
-    const localYt = parseYouTubeUrl(raw);
-    if (!localSp && !localYt) {
-      setMusicLinkError(
-        'Cole um link válido do Spotify (track/playlist/album/artist) ou do YouTube.'
-      );
-      return;
-    }
-
-    const token = getAdminToken();
-    setMusicLinkLoading(true);
-    try {
-      if (token) {
-        const res = await fetch(
-          `/api/admin/music/resolve?url=${encodeURIComponent(raw)}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as {
-            source?: string;
-            embedType?: 'track' | 'playlist' | 'album' | 'artist';
-            mediaId?: string;
-            title?: string;
-            subtitle?: string;
-            artworkUrl?: string;
-          };
-          if (data.source === 'spotify' && data.embedType && data.mediaId) {
-            onSetMusic(
-              {
-                source: 'spotify',
-                embedType: data.embedType,
-                mediaId: data.mediaId,
-                title: data.title || 'Música do Spotify',
-                subtitle: data.subtitle || 'Spotify · DJ ADM',
-              },
-              broadcastMusic
-            );
-            setMusicLinkInput('');
-            return;
-          }
-          if (data.source === 'youtube' && data.mediaId) {
-            onSetMusic(
-              {
-                source: 'youtube',
-                mediaId: data.mediaId,
-                title: data.title || 'Vídeo do YouTube',
-                subtitle: data.subtitle || 'YouTube · DJ ADM',
-                artworkUrl: data.artworkUrl,
-              },
-              broadcastMusic
-            );
-            setMusicLinkInput('');
-            return;
-          }
-        }
-      }
-      // Safe local fallback if metadata oEmbed lookup is temporarily unavailable
-      if (localSp) {
-        const labelMap = {
-          track: 'Música do Spotify',
-          playlist: 'Playlist do Spotify',
-          album: 'Álbum do Spotify',
-          artist: 'Artista do Spotify',
-        };
-        onSetMusic(
-          {
-            source: 'spotify',
-            embedType: localSp.embedType,
-            mediaId: localSp.spotifyId,
-            title: labelMap[localSp.embedType],
-            subtitle: 'Spotify · Link do ADM',
-          },
-          broadcastMusic
-        );
-        setMusicLinkInput('');
-      } else if (localYt) {
-        onSetMusic(
-          {
-            source: 'youtube',
-            mediaId: localYt.videoId,
-            title: 'Música do YouTube',
-            subtitle: 'YouTube · Link do ADM',
-            artworkUrl: `https://i.ytimg.com/vi/${localYt.videoId}/hqdefault.jpg`,
-          },
-          broadcastMusic
-        );
-        setMusicLinkInput('');
-      }
-    } catch {
-      setMusicLinkError('Não foi possível resolver o link agora. Tente novamente.');
-    } finally {
-      setMusicLinkLoading(false);
-    }
-  };
-
-  const runMusicSearch = async (termRaw?: string) => {
-    const q = (termRaw ?? musicQuery).trim();
-    if (termRaw !== undefined) setMusicQuery(termRaw);
-    if (q.length < 2) {
-      setMusicResults([]);
-      setHasSearched(false);
-      setMusicSearchError(null);
-      return;
-    }
-
-    const token = getAdminToken();
-    if (!token) {
-      setMusicSearchError('Reconecte à sala como administrador para pesquisar músicas online.');
-      return;
-    }
-
-    setMusicSearching(true);
-    setMusicSearchError(null);
-    setHasSearched(true);
-    try {
-      const res = await fetch(`/api/admin/music/search?q=${encodeURIComponent(q)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = (await res.json()) as {
-        results?: MusicSearchResult[];
-        error?: string;
-      };
-      if (!res.ok) {
-        setMusicSearchError(data.error || 'Erro ao pesquisar músicas.');
-        setMusicResults([]);
-        return;
-      }
-      const safeList = (Array.isArray(data.results) ? data.results : []).filter((item) =>
-        isTrustedPreviewAudioUrl(item.audioUrl)
-      );
-      setMusicResults(safeList);
-    } catch {
-      setMusicSearchError('Falha de rede ao pesquisar. Tente novamente.');
-      setMusicResults([]);
-    } finally {
-      setMusicSearching(false);
-    }
-  };
-
-  const normalizedQuery = musicQuery.trim().toLowerCase();
-  const matchingSpotifyStations =
-    normalizedQuery.length >= 2
-      ? SPOTIFY_STATIONS.filter(
-          (st) =>
-            st.label.toLowerCase().includes(normalizedQuery) ||
-            st.subtitle.toLowerCase().includes(normalizedQuery) ||
-            st.category.toLowerCase().includes(normalizedQuery)
-        ).slice(0, 4)
-      : [];
 
   const skyOptions: { id: SkyPreset; label: string; icon: typeof Sun }[] = [
     { id: 'dia', label: 'Dia', icon: Sun },
@@ -362,14 +181,29 @@ export function AdminGodModal({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fechar painel DM"
-          className="w-9 h-9 rounded-full flex items-center justify-center bg-[#0f213b] border border-[#7dd3fc]/35 text-[#e0f2fe] hover:border-[#facc15] cursor-pointer shrink-0 transition-colors"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenParentsShowcase && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenParentsShowcase();
+              }}
+              className="h-9 px-3 rounded-full inline-flex items-center gap-1.5 bg-[#2d6a4f] hover:bg-[#388060] text-[#f5efe2] border border-[#86efac]/60 text-[11px] font-extrabold cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <MonitorPlay className="w-3.5 h-3.5 text-[#e9c46a]" aria-hidden="true" />
+              <span className="hidden sm:inline">Telão Pais</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar painel DM"
+            className="w-9 h-9 rounded-full flex items-center justify-center bg-[#0f213b] border border-[#7dd3fc]/35 text-[#e0f2fe] hover:border-[#facc15] cursor-pointer shrink-0 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -404,12 +238,12 @@ export function AdminGodModal({
             onClick={() => setTab('musica')}
             className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl sm:rounded-full cursor-pointer transition-all whitespace-nowrap ${
               tab === 'musica'
-                ? 'bg-[#38bdf8] text-[#041221] shadow-[0_0_12px_rgba(56,189,248,0.4)]'
+                ? 'bg-[#1db954] text-[#04160b] shadow-[0_0_12px_rgba(29,185,84,0.4)]'
                 : 'text-[#cbd5e1] hover:text-white hover:bg-white/5'
             }`}
           >
-            <Music className="w-3.5 h-3.5 shrink-0" />
-            <span>Música</span>
+            <Radio className="w-3.5 h-3.5 shrink-0" />
+            <span>Rádio</span>
           </button>
           <button
             type="button"
@@ -454,6 +288,34 @@ export function AdminGodModal({
       <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
         {tab === 'poderes' && (
           <>
+            {onOpenParentsShowcase && (
+              <section className="rounded-2xl bg-[#0d2217] border border-[#86efac]/45 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#e9c46a] flex items-center gap-1.5">
+                    <MonitorPlay className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Exclusivo Administrador · Tela Principal</span>
+                  </div>
+                  <p className="font-[var(--font-display)] font-extrabold text-sm text-[#f5efe2] mt-0.5">
+                    Apresentação Inicial em Loop (Telão Pais)
+                  </p>
+                  <p className="text-[11px] text-[#cfe0d4] mt-0.5 leading-snug">
+                    Reproduz continuamente a apresentação animada do início com todas as cenas, imagens, textos animados e câmera 3D da maquete.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenParentsShowcase();
+                  }}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#e9c46a] hover:bg-[#f2d27c] text-[#102117] font-extrabold text-xs cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <MonitorPlay className="w-4 h-4" aria-hidden="true" />
+                  <span>Abrir Telão</span>
+                </button>
+              </section>
+            )}
+
             <section className="space-y-2">
               <h3 className="font-semibold uppercase tracking-wider opacity-70 text-[11px]">
                 Habilidades de movimentação DM
@@ -779,287 +641,13 @@ export function AdminGodModal({
         )}
 
         {tab === 'musica' && (
-          <div className="space-y-4">
-            {/* Scope & Now Playing */}
-            <div className="p-3.5 rounded-2xl bg-[#060f1d] border border-[#7dd3fc]/32 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Radio className="w-4 h-4 text-[#38bdf8] shrink-0" />
-                  <div>
-                    <h3 className="font-extrabold text-sm text-white leading-tight">
-                      DJ Exclusivo do Administrador
-                    </h3>
-                    <p className="text-[11px] text-[#94a3b8]">
-                      Somente você pode colocar músicas por link ou pesquisa
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 p-0.5 rounded-full bg-[#0f213b] border border-[#7dd3fc]/30 text-[11px] font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setBroadcastMusic(true)}
-                    className={`px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
-                      broadcastMusic
-                        ? 'bg-[#38bdf8] text-[#041221]'
-                        : 'text-[#cbd5e1] hover:text-white'
-                    }`}
-                  >
-                    Toda a sala
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBroadcastMusic(false)}
-                    className={`px-2.5 py-1 rounded-full cursor-pointer transition-colors ${
-                      !broadcastMusic
-                        ? 'bg-[#facc15] text-[#0a0f18]'
-                        : 'text-[#cbd5e1] hover:text-white'
-                    }`}
-                  >
-                    Só para mim
-                  </button>
-                </div>
-              </div>
-
-              {adminWorld.roomMusic && (
-                <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {adminWorld.roomMusic.artworkUrl &&
-                    isTrustedArtworkUrl(adminWorld.roomMusic.artworkUrl) ? (
-                      <img
-                        src={adminWorld.roomMusic.artworkUrl}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-10 h-10 rounded-lg object-cover border border-[#7dd3fc]/35 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-lg bg-[#0f213b] border border-[#7dd3fc]/30 flex items-center justify-center shrink-0">
-                        <Disc3 className="w-5 h-5 text-[#1db954]" />
-                      </div>
-                    )}
-                    <div className="min-w-0">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#4ade80] block">
-                        Tocando na sala ({adminWorld.roomMusic.source})
-                      </span>
-                      <span className="text-xs font-extrabold text-white truncate block">
-                        {adminWorld.roomMusic.title}
-                      </span>
-                      <span className="text-[10px] text-[#94a3b8] truncate block">
-                        {adminWorld.roomMusic.subtitle}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSetMusic(null, true)}
-                    className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#7f1d1d]/80 hover:bg-[#991b1b] text-white border border-[#f87171]/40 text-[11px] font-bold cursor-pointer"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>Parar sala</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* By Link (Spotify or YouTube) */}
-            <section className="space-y-2">
-              <h3 className="font-bold uppercase tracking-wider text-[#bae6fd] text-[11px] flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-[#38bdf8]" />
-                <span>Colocar música por link (Spotify ou YouTube)</span>
-              </h3>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handlePlayMusicLink();
-                }}
-                className="flex flex-col sm:flex-row gap-2"
-              >
-                <input
-                  type="text"
-                  value={musicLinkInput}
-                  onChange={(e) => {
-                    setMusicLinkInput(e.target.value);
-                    if (musicLinkError) setMusicLinkError(null);
-                  }}
-                  placeholder="Cole link do open.spotify.com/... ou youtube.com/watch?v=..."
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-xs text-white placeholder:text-[#94a3b8]/70 bg-[#060f1d] border border-[#7dd3fc]/32 focus:outline-none focus:border-[#38bdf8]"
-                />
-                <button
-                  type="submit"
-                  disabled={musicLinkLoading || !musicLinkInput.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-extrabold bg-gradient-to-b from-[#38bdf8] to-[#0284c7] text-[#041221] hover:brightness-110 disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  {musicLinkLoading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                  )}
-                  <span>{broadcastMusic ? 'Tocar na sala' : 'Tocar'}</span>
-                </button>
-              </form>
-              {musicLinkError && (
-                <p className="text-[11px] text-[#fca5a5] font-medium">{musicLinkError}</p>
-              )}
-              <p className="text-[10px] text-[#94a3b8]">
-                Aceita links de música, playlist, álbum ou artista do Spotify e vídeos/shorts do YouTube e YouTube Music.
-              </p>
-            </section>
-
-            {/* By Search (Live iTunes BR + Official Spotify Catalog) */}
-            <section className="space-y-2.5 pt-3 border-t border-[#7dd3fc]/20">
-              <h3 className="font-bold uppercase tracking-wider text-[#bae6fd] text-[11px] flex items-center gap-1.5">
-                <Search className="w-3.5 h-3.5 text-[#38bdf8]" />
-                <span>Pesquisar música ou artista</span>
-              </h3>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void runMusicSearch();
-                }}
-                className="flex gap-2"
-              >
-                <input
-                  type="text"
-                  maxLength={80}
-                  value={musicQuery}
-                  onChange={(e) => setMusicQuery(e.target.value)}
-                  placeholder="Ex: Tempo Perdido, Evidências, Chico Buarque..."
-                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl text-xs text-white placeholder:text-[#94a3b8]/70 bg-[#060f1d] border border-[#7dd3fc]/32 focus:outline-none focus:border-[#38bdf8]"
-                />
-                <button
-                  type="submit"
-                  disabled={musicSearching || musicQuery.trim().length < 2}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-extrabold bg-[#facc15] text-[#0a0f18] hover:brightness-110 disabled:opacity-50 cursor-pointer shrink-0"
-                >
-                  {musicSearching ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Search className="w-3.5 h-3.5" />
-                  )}
-                  <span>Buscar</span>
-                </button>
-              </form>
-
-              {/* Quick suggestion chips */}
-              <div className="flex flex-wrap gap-1.5">
-                {QUICK_MUSIC_SUGGESTIONS.map((term) => (
-                  <button
-                    key={term}
-                    type="button"
-                    onClick={() => void runMusicSearch(term)}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#0f213b] border border-[#7dd3fc]/25 text-[#bae6fd] hover:border-[#38bdf8] hover:text-white cursor-pointer transition-colors"
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
-
-              {musicSearchError && (
-                <p className="text-[11px] text-[#fca5a5] font-medium">{musicSearchError}</p>
-              )}
-
-              {/* Matching Official Spotify Playlists/Artists */}
-              {matchingSpotifyStations.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#4ade80]">
-                    Playlists & Artistas Spotify (música inteira)
-                  </div>
-                  {matchingSpotifyStations.map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() =>
-                        onSetMusic(
-                          {
-                            source: 'spotify',
-                            embedType: st.embedType,
-                            mediaId: st.spotifyId,
-                            title: st.label,
-                            subtitle: st.subtitle,
-                          },
-                          broadcastMusic
-                        )
-                      }
-                      className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[#0b2319] border border-[#1db954]/45 hover:border-[#1db954] text-left cursor-pointer transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Disc3 className="w-4 h-4 text-[#1db954] shrink-0" />
-                        <div className="min-w-0">
-                          <div className="font-bold text-white truncate">{st.label}</div>
-                          <div className="text-[10px] text-[#94a3b8] truncate">{st.subtitle}</div>
-                        </div>
-                      </div>
-                      <span className="shrink-0 px-2.5 py-1 rounded-full bg-[#1db954] text-[#04160b] text-[10px] font-extrabold">
-                        Tocar
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {/* Live Searched Tracks */}
-              {musicResults.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#7dd3fc]">
-                    Resultados encontrados ({musicResults.length}) · toque direto (prévia 30s c/ loop)
-                  </div>
-                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                    {musicResults.map((track) => (
-                      <div
-                        key={track.id}
-                        className="flex items-center justify-between gap-2.5 p-2 rounded-2xl bg-[#0f213b]/80 border border-[#7dd3fc]/22 hover:border-[#38bdf8]/60 transition-colors"
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          {track.artworkUrl && isTrustedArtworkUrl(track.artworkUrl) ? (
-                            <img
-                              src={track.artworkUrl}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="w-10 h-10 rounded-lg object-cover border border-white/15 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-10 h-10 rounded-lg bg-[#060f1d] flex items-center justify-center shrink-0">
-                              <Music className="w-4 h-4 text-[#38bdf8]" />
-                            </div>
-                          )}
-                          <div className="min-w-0">
-                            <div className="font-bold text-white truncate">{track.title}</div>
-                            <div className="text-[10px] text-[#94a3b8] truncate">
-                              {track.subtitle}
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onSetMusic(
-                              {
-                                source: 'audio',
-                                title: track.title,
-                                subtitle: track.subtitle,
-                                audioUrl: track.audioUrl,
-                                artworkUrl: track.artworkUrl,
-                              },
-                              broadcastMusic
-                            )
-                          }
-                          className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#38bdf8] text-[#041221] text-[11px] font-extrabold hover:brightness-110 cursor-pointer"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span>Tocar</span>
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {hasSearched && !musicSearching && musicResults.length === 0 && !musicSearchError && matchingSpotifyStations.length === 0 && (
-                <p className="text-xs text-[#94a3b8] text-center py-4">
-                  Nenhuma música encontrada para &ldquo;{musicQuery}&rdquo;. Tente outro termo ou cole o link do Spotify/YouTube acima.
-                </p>
-              )}
-            </section>
-          </div>
+          <RadioAdminTab
+            radio={radio}
+            playerStatus={playerStatus}
+            getAdminToken={getAdminToken}
+            onRadioAction={onRadioAction}
+            onNotify={onNotify}
+          />
         )}
 
         {tab === 'eventos' && (
@@ -1463,6 +1051,14 @@ export function AdminGodModal({
                 >
                   <Compass className="w-3.5 h-3.5" />
                   <span>Dentro Coordenação</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerTest('tp_professores')}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl font-semibold bg-[#1c2b17] border border-[#e9c46a]/55 text-[#fde68a] hover:bg-[#d4a017] hover:text-[#141d12] cursor-pointer sm:col-span-3"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Close-up · Homenagem aos Professores</span>
                 </button>
                 <button
                   type="button"

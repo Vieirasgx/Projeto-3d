@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import { Download, Megaphone, PauseCircle, X } from 'lucide-react';
 import {
@@ -18,7 +18,7 @@ import {
   subscribeRoomCloud,
 } from './scene/cloudSync';
 import { ActivitiesDrawer, DrawerTab } from './components/ActivitiesDrawer';
-import type { AdminMusicDraft, AdminTab } from './components/AdminGodModal';
+import type { AdminTab } from './components/AdminGodModal';
 import { ControlDock } from './components/ControlDock';
 import { ControlsGuidePanel } from './components/ControlsGuidePanel';
 import { ExploreControls } from './components/ExploreControls';
@@ -31,10 +31,9 @@ import {
   SaveCelebrationOverlay,
 } from './components/SaveCelebrationOverlay';
 import { InfoModal, ModalState } from './components/InfoModal';
+import { GpsGuideHud, GpsLiveTelemetry } from './components/GpsGuideHud';
 import { LiveChatOverlay } from './components/LiveChatOverlay';
-import { PresentationManager } from './components/presentation/PresentationManager';
 import type { SettingsCategory } from './components/SettingsCategoriesPanel';
-import { SpotifyPlayerDock } from './components/SpotifyPlayerDock';
 import { StartOverlay } from './components/StartOverlay';
 import { StudentJoinModal } from './components/StudentJoinModal';
 import { TopBar } from './components/TopBar';
@@ -48,15 +47,20 @@ import {
   AvatarGender,
   AvatarPose,
   CameraPresetKey,
+  EXHIBITION_IMAGE_CLEARED,
   DEFAULT_SKIN_COLOR,
   DoorGroup,
   FootballPosition,
   FootballTeam,
   GOLDEN_SEEDS,
+  GPS_INTRO_COMPLETE_MESSAGE,
+  GPS_INTRO_OPENING_MESSAGE,
+  GpsTargetSpec,
+  INTRO_TOUR_STEPS,
+  IntroMissionStep,
   NavMode,
   QualityMode,
   RoleMode,
-  RoomMusicState,
   SHOWCASE_SPACES,
   SPRAY_COLORS,
   SprayStroke,
@@ -65,6 +69,12 @@ import {
 import { EngineHudState, HortaEngine } from './scene/HortaEngine';
 import { MultiplayerClient, MultiplayerSnapshot } from './scene/MultiplayerClient';
 import { AudioSettings, loadAudioSettings } from './scene/soundEngine';
+import {
+  DirectRadioPlayer,
+  DirectRadioPlayerStatusInfo,
+} from './scene/directRadioPlayer';
+import { computeSyncedPositionMs, type RadioStateSnapshot } from './shared/radioCatalog';
+import { RadioStationEngine } from './shared/radioEngine';
 
 const AdminGodModal = lazy(() =>
   import('./components/AdminGodModal').then((m) => ({ default: m.AdminGodModal }))
@@ -78,6 +88,70 @@ const PresentationCard = lazy(() =>
 const ShareStudentModal = lazy(() =>
   import('./components/ShareStudentModal').then((m) => ({ default: m.ShareStudentModal }))
 );
+const loadPresentationManager = () =>
+  import('./components/presentation/PresentationManager').then((m) => ({
+    default: m.PresentationManager,
+  }));
+const PresentationManager = lazy(loadPresentationManager);
+
+interface GpsProgressState {
+  visitedIds: string[];
+  interactedIds: string[];
+  completedIds: string[];
+  rewardedIds: string[];
+  introCompleted: boolean;
+  guideSkipped: boolean;
+}
+
+const EMPTY_GPS_PROGRESS: GpsProgressState = {
+  visitedIds: [],
+  interactedIds: [],
+  completedIds: [],
+  rewardedIds: [],
+  introCompleted: false,
+  guideSkipped: false,
+};
+
+function getGpsStorageKey(name: string): string {
+  const norm = name
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9_-]/g, '')
+    .slice(0, 32);
+  return norm ? `horta_gps_progress_v1:${norm}` : 'horta_gps_progress_v1:default';
+}
+
+function loadGpsProgress(name: string): GpsProgressState {
+  try {
+    const raw = localStorage.getItem(getGpsStorageKey(name));
+    if (!raw) return { ...EMPTY_GPS_PROGRESS };
+    const parsed = JSON.parse(raw) as Partial<GpsProgressState>;
+    const toStrArr = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 20) : [];
+    const completedIds = toStrArr(parsed.completedIds);
+    return {
+      visitedIds: toStrArr(parsed.visitedIds),
+      interactedIds: toStrArr(parsed.interactedIds),
+      completedIds,
+      rewardedIds: toStrArr(parsed.rewardedIds),
+      introCompleted:
+        Boolean(parsed.introCompleted) || completedIds.length >= INTRO_TOUR_STEPS.length,
+      guideSkipped: Boolean(parsed.guideSkipped),
+    };
+  } catch {
+    return { ...EMPTY_GPS_PROGRESS };
+  }
+}
+
+function saveGpsProgress(name: string, state: GpsProgressState) {
+  try {
+    localStorage.setItem(getGpsStorageKey(name), JSON.stringify(state));
+  } catch {
+    // Ignore storage failure
+  }
+}
 
 const INITIAL_HUD: EngineHudState = {
   mode: 'o',
@@ -232,7 +306,8 @@ export default function App() {
   });
 
   const [joined, setJoined] = useState<boolean>(false);
-  const [introActive, setIntroActive] = useState<boolean>(true);
+  const [introActive, setIntroActive] = useState<boolean>(false);
+  const [introFollowUpJoin, setIntroFollowUpJoin] = useState<boolean>(false);
   const [joinModalOpen, setJoinModalOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [controlsGuideOpen, setControlsGuideOpen] = useState<boolean>(false);
@@ -257,7 +332,7 @@ export default function App() {
     }
   });
 
-  const [mpSnapshot, setMpSnapshot] = useState<MultiplayerSnapshot>({
+  const [mpSnapshot, setMpSnapshot] = useState<MultiplayerSnapshot>(() => ({
     connected: false,
     selfId: null,
     isAdmin: false,
@@ -278,8 +353,9 @@ export default function App() {
       announcement: '',
       announcementAt: 0,
     },
+    radio: new RadioStationEngine().getSnapshot(),
     chat: [],
-  });
+  }));
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [cloudRoom, setCloudRoom] = useState<CloudRoomSnapshot | null>(null);
@@ -292,6 +368,7 @@ export default function App() {
   const [presentationOpen, setPresentationOpen] = useState(false);
   const [presentationAutoPlay, setPresentationAutoPlay] = useState(false);
   const [presentationIndex, setPresentationIndex] = useState(0);
+  const [parentsShowcaseOpen, setParentsShowcaseOpen] = useState(false);
   const [dismissedAnnounceAt, setDismissedAnnounceAt] = useState<number>(0);
 
   const [sombriteVisible, setSombriteVisible] = useState(true);
@@ -300,10 +377,20 @@ export default function App() {
   const [rainOn, setRainOn] = useState(false);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => loadAudioSettings());
   const soundMuted = audioSettings.muted;
-  const [localAdminMusic, setLocalAdminMusic] = useState<RoomMusicState | null>(null);
-  const [dismissedRoomMusicId, setDismissedRoomMusicId] = useState<string | null>(null);
-  const lastRoomMusicIdRef = useRef<string | null>(null);
-  const [spotifyExpanded, setSpotifyExpanded] = useState(false);
+  // Individual listener mute for CULTIVANDO FM (strictly local, never mutes game SFX or other players)
+  const [radioMuted, setRadioMuted] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('horta_radio_muted') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [radioPlayerStatus, setRadioPlayerStatus] = useState<DirectRadioPlayerStatusInfo>({
+    status: 'idle',
+    message: 'Aguardando músicas da rádio.',
+    activeTrackId: null,
+  });
+  const radioPlayerRef = useRef<DirectRadioPlayer | null>(null);
   const [requestedDrawerTab, setRequestedDrawerTab] = useState<DrawerTab | null>(null);
   const [requestedSettingsCategory, setRequestedSettingsCategory] =
     useState<SettingsCategory | null>(null);
@@ -313,6 +400,18 @@ export default function App() {
   const [goalCelebration, setGoalCelebration] = useState<GoalCelebrationData | null>(null);
   const [saveCelebration, setSaveCelebration] = useState<SaveCelebrationData | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [scoreGainBadge, setScoreGainBadge] = useState<{ id: number; delta: number } | null>(null);
+  const scoreGainTimerRef = useRef<number | null>(null);
+  const scoreGainSeqRef = useRef(0);
+  const [gpsProgress, setGpsProgress] = useState<GpsProgressState>(() =>
+    loadGpsProgress(playerName)
+  );
+  const [gpsOptionalTarget, setGpsOptionalTarget] = useState<GpsTargetSpec | null>(null);
+  const [gpsTelemetry, setGpsTelemetry] = useState<GpsLiveTelemetry | null>(null);
+  const [gpsQuizOpen, setGpsQuizOpen] = useState(false);
+  const gpsOpeningShownRef = useRef(false);
+  const gpsProgressRef = useRef(gpsProgress);
+  gpsProgressRef.current = gpsProgress;
   const [contextLost, setContextLost] = useState(false);
   const [isMobileTouch, setIsMobileTouch] = useState<boolean>(detectTouchControls);
   const [isLandscape, setIsLandscape] = useState<boolean>(() => {
@@ -353,10 +452,41 @@ export default function App() {
   const lastSavedPodiumSigRef = useRef('');
   const lastSavedUserSigRef = useRef('');
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, durationMs = 2100) => {
     setToast(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 1700);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), durationMs);
+  }, []);
+
+  const markGpsInteracted = useCallback((stepId: string) => {
+    setGpsProgress((prev) => {
+      if (prev.introCompleted || prev.interactedIds.includes(stepId)) return prev;
+      const next: GpsProgressState = {
+        ...prev,
+        interactedIds: [...prev.interactedIds, stepId],
+      };
+      saveGpsProgress(playerNameRef.current, next);
+      return next;
+    });
+  }, []);
+
+  // Recarrega o progresso do GPS salvo por participante (visitante recorrente não repete a introdução)
+  useEffect(() => {
+    if (!joined) return;
+    const loaded = loadGpsProgress(playerName);
+    setGpsProgress(loaded);
+    gpsOpeningShownRef.current = false;
+  }, [joined, playerName]);
+
+  // Pré-carregamento ocioso da apresentação cinematográfica para manter entrada instantânea
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      loadPresentationManager().catch(() => undefined);
+    }, 1200);
+    return () => {
+      window.clearTimeout(timer);
+      if (scoreGainTimerRef.current) window.clearTimeout(scoreGainTimerRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -394,8 +524,16 @@ export default function App() {
     }
   }, [activitiesOpen, mpSnapshot.chat.length]);
 
+  // Strictly ensure Parents Showcase can never stay open without admin authorization
+  useEffect(() => {
+    if (!hud.isAdmin && parentsShowcaseOpen) {
+      setParentsShowcaseOpen(false);
+    }
+  }, [hud.isAdmin, parentsShowcaseOpen]);
+
   const hasOverlayOpen =
     introActive ||
+    parentsShowcaseOpen ||
     activitiesOpen ||
     adminModalOpen ||
     footballModalOpen ||
@@ -404,7 +542,7 @@ export default function App() {
     presentationOpen ||
     settingsOpen ||
     controlsGuideOpen ||
-    spotifyExpanded ||
+    gpsQuizOpen ||
     modal !== null ||
     capturedPhotoUrl !== null;
 
@@ -440,7 +578,7 @@ export default function App() {
   // Global ESC key handler: close active overlay/modal first, or toggle game Menu during play
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Escape' || e.repeat || introActive) return;
+      if (e.code !== 'Escape' || e.repeat || introActive || parentsShowcaseOpen) return;
       if (performance.now() - lastPointerLockEscapeAtRef.current < 180) return;
       const activeEl = document.activeElement as HTMLElement | null;
       const tag = (activeEl?.tagName || '').toUpperCase();
@@ -481,10 +619,6 @@ export default function App() {
         setControlsGuideOpen(false);
         return;
       }
-      if (spotifyExpanded) {
-        setSpotifyExpanded(false);
-        return;
-      }
       if (activitiesOpen) {
         setActivitiesOpen(false);
         return;
@@ -498,6 +632,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     introActive,
+    parentsShowcaseOpen,
     capturedPhotoUrl,
     modal,
     footballModalOpen,
@@ -506,7 +641,6 @@ export default function App() {
     settingsOpen,
     presentationOpen,
     controlsGuideOpen,
-    spotifyExpanded,
     activitiesOpen,
   ]);
 
@@ -588,6 +722,7 @@ export default function App() {
         hudRef.current.phase !== 'play' ||
         hudRef.current.mode !== 'e' ||
         introActive ||
+        parentsShowcaseOpen ||
         activitiesOpen ||
         modal !== null ||
         adminModalOpen ||
@@ -596,6 +731,7 @@ export default function App() {
         settingsOpen ||
         presentationOpen ||
         controlsGuideOpen ||
+        gpsQuizOpen ||
         capturedPhotoUrl !== null
       ) {
         return;
@@ -634,6 +770,7 @@ export default function App() {
     };
   }, [
     introActive,
+    parentsShowcaseOpen,
     activitiesOpen,
     modal,
     adminModalOpen,
@@ -669,6 +806,7 @@ export default function App() {
       },
       onOpenTire: (index) => {
         setActivitiesOpen(false);
+        markGpsInteracted('horta-principal');
         setModal({
           type: 'tire',
           index,
@@ -677,10 +815,17 @@ export default function App() {
       },
       onOpenWaterTower: () => {
         setActivitiesOpen(false);
+        markGpsInteracted('viveiros');
         setModal({ type: 'water_tower' });
       },
       onOpenChalkboard: () => {
         setActivitiesOpen(false);
+        const curStep = INTRO_TOUR_STEPS.find(
+          (s) => !gpsProgressRef.current.completedIds.includes(s.id)
+        );
+        if (curStep?.id === 'sala-1' || curStep?.id === 'sala-2') {
+          markGpsInteracted(curStep.id);
+        }
         setModal({
           type: 'chalkboard',
           currentText: mpWorldRef.current.chalkboardText,
@@ -688,10 +833,16 @@ export default function App() {
       },
       onOpenExhibition: (projectId) => {
         setActivitiesOpen(false);
+        if (projectId === 'proj-irrigacao' || projectId === 'proj-sombrite') {
+          markGpsInteracted('sala-2');
+        } else {
+          markGpsInteracted('sala-1');
+        }
         setModal({ type: 'exhibition', projectId });
       },
       onOpenCompostChallenge: () => {
         setActivitiesOpen(false);
+        markGpsInteracted('viveiros');
         setModal({ type: 'compost_challenge' });
       },
       onOpenFootballModal: (courtIndex) => {
@@ -705,6 +856,44 @@ export default function App() {
           type: 'proerd',
           pledged: engineRef.current?.isProerdPledged() ?? false,
         });
+      },
+      onOpenRanking: () => {
+        setActivitiesOpen(false);
+        setModal({ type: 'ranking' });
+      },
+      onOpenTeacherGallery: () => {
+        setActivitiesOpen(false);
+        setModal({ type: 'teachers' });
+      },
+      onGpsUpdate: (info) => {
+        setGpsTelemetry(info);
+        if (!info.arrived) return;
+        const cur = gpsProgressRef.current;
+        if (cur.introCompleted || cur.guideSkipped) return;
+        const step = INTRO_TOUR_STEPS.find((s) => s.id === info.targetId);
+        if (!step) return;
+        if (cur.visitedIds.includes(step.id)) return;
+        const rewardKey = `visit:${step.id}`;
+        const shouldReward = !cur.rewardedIds.includes(rewardKey);
+        const next: GpsProgressState = {
+          ...cur,
+          visitedIds: [...cur.visitedIds, step.id],
+          rewardedIds: shouldReward ? [...cur.rewardedIds, rewardKey] : cur.rewardedIds,
+        };
+        gpsProgressRef.current = next;
+        setGpsProgress(next);
+        saveGpsProgress(playerNameRef.current, next);
+        if (shouldReward) {
+          engineRef.current?.awardExternalScore(step.visitReward);
+          showToast(`Parada encontrada: ${step.shortLabel} (+${step.visitReward} pts)`, 2400);
+        }
+      },
+      onScoreGain: (delta) => {
+        if (hudRef.current.phase !== 'play') return;
+        scoreGainSeqRef.current += 1;
+        setScoreGainBadge({ id: scoreGainSeqRef.current, delta });
+        if (scoreGainTimerRef.current) window.clearTimeout(scoreGainTimerRef.current);
+        scoreGainTimerRef.current = window.setTimeout(() => setScoreGainBadge(null), 1500);
       },
       onArriveTourStop: (stopIndex) => {
         setActivitiesOpen(false);
@@ -736,9 +925,11 @@ export default function App() {
         mpRef.current?.sendDoorToggle(group, open);
       },
       onRequestWaterGarden: () => {
+        markGpsInteracted('horta-principal');
         mpRef.current?.sendWaterGarden();
       },
       onRequestCompostAdd: () => {
+        markGpsInteracted('viveiros');
         mpRef.current?.sendCompostAdd();
       },
       onRequestBallKick: (ballIndex, x, z, vx, vz) => {
@@ -907,19 +1098,6 @@ export default function App() {
         onAdminWorldSync: (world) => {
           setRainOn(world.rain);
           engineRef.current?.applyAdminWorld(world);
-          const incoming = world.roomMusic ?? null;
-          const nextId = incoming?.id ?? null;
-          if (nextId !== lastRoomMusicIdRef.current) {
-            lastRoomMusicIdRef.current = nextId;
-            if (incoming) {
-              setDismissedRoomMusicId(null);
-              setLocalAdminMusic(null);
-              setSpotifyExpanded(true);
-              showToast(`DJ ${incoming.setBy}: ${incoming.title}`);
-            } else {
-              setDismissedRoomMusicId(null);
-            }
-          }
         },
         onAdminGranted: () => {
           engineRef.current?.setAdminGranted(true);
@@ -965,6 +1143,12 @@ export default function App() {
         },
         onExhibitionImagesSync: (images) => {
           engineRef.current?.syncExhibitionImages(images);
+        },
+        onRadioDenied: (err) => {
+          showToast(err);
+        },
+        onRadioError: (err) => {
+          showToast(err);
         },
       }
     );
@@ -1170,12 +1354,141 @@ export default function App() {
     }
   }, [joined, mpSnapshot.connected, mpSnapshot.selfId, roomId, cloudRoom, cloudMural, mpSnapshot.exhibitionLikes, mpSnapshot.footballScores, mpSnapshot.gardenHealth, mpSnapshot.compostLevel, mpSnapshot.adminWorld.chalkboardText]);
 
-  // Keep 3D wall podium updated with merged cloud + live rankings
+  // Classificação unificada (pódio 3D Top 3 + painel lateral 4º em diante + modal rolável)
+  const mergedRankingEntries = useMemo(() => {
+    const base = mergePodiumRankings(cloudPodium, mpSnapshot.players);
+    const trimmed = playerName.trim();
+    if (joined && trimmed) {
+      const norm = trimmed.toLowerCase();
+      const idx = base.findIndex((e) => e.name.trim().toLowerCase() === norm);
+      if (idx === -1) {
+        return [
+          ...base,
+          {
+            key: norm.replace(/[^a-z0-9_-]/g, '').slice(0, 36) || 'local',
+            name: trimmed,
+            color: playerColor,
+            score: hud.score,
+            goals: hud.goals,
+          },
+        ].sort((a, b) => b.score - a.score || b.goals - a.goals);
+      }
+      if (hud.score > base[idx].score) {
+        const copy = [...base];
+        copy[idx] = { ...copy[idx], score: hud.score, goals: Math.max(copy[idx].goals, hud.goals), color: playerColor };
+        return copy.sort((a, b) => b.score - a.score || b.goals - a.goals);
+      }
+    }
+    return base;
+  }, [cloudPodium, mpSnapshot.players, joined, playerName, playerColor, hud.score, hud.goals]);
+
+  // Keep 3D wall podium & lateral general ranking board updated with real merged rankings
   useEffect(() => {
-    engineRef.current?.updateLeaderboard(
-      mergePodiumRankings(cloudPodium, mpSnapshot.players)
-    );
-  }, [cloudPodium, mpSnapshot.players]);
+    engineRef.current?.updateLeaderboard(mergedRankingEntries);
+  }, [mergedRankingEntries]);
+
+  const activeIntroStep = useMemo(() => {
+    if (gpsProgress.introCompleted || gpsProgress.guideSkipped) return null;
+    return INTRO_TOUR_STEPS.find((s) => !gpsProgress.completedIds.includes(s.id)) ?? null;
+  }, [gpsProgress]);
+
+  // Sincroniza alvo do GPS 3D (seta flutuante e marcador discreto no destino)
+  useEffect(() => {
+    const canShowGps =
+      !introActive && !parentsShowcaseOpen && hud.phase === 'play' && hud.mode === 'e' && !hud.photoMode;
+    const target = canShowGps ? activeIntroStep ?? gpsOptionalTarget : null;
+    if (target) {
+      engineRef.current?.setGpsTarget({
+        id: target.id,
+        x: target.x,
+        z: target.z,
+        arriveRadius: target.arriveRadius,
+      });
+    } else {
+      engineRef.current?.setGpsTarget(null);
+      setGpsTelemetry(null);
+    }
+  }, [introActive, parentsShowcaseOpen, hud.phase, hud.mode, hud.photoMode, activeIntroStep, gpsOptionalTarget]);
+
+  // Mensagem inicial de orientação ao entrar no mundo 3D pela primeira vez
+  useEffect(() => {
+    if (
+      hud.phase === 'play' &&
+      hud.mode === 'e' &&
+      joined &&
+      !introActive &&
+      !parentsShowcaseOpen &&
+      !gpsProgress.introCompleted &&
+      !gpsProgress.guideSkipped &&
+      !gpsOpeningShownRef.current
+    ) {
+      gpsOpeningShownRef.current = true;
+      showToast(GPS_INTRO_OPENING_MESSAGE, 4200);
+    }
+  }, [hud.phase, hud.mode, joined, introActive, parentsShowcaseOpen, gpsProgress.introCompleted, gpsProgress.guideSkipped, showToast]);
+
+  const handleCompleteGpsStepActivity = useCallback(
+    (step: IntroMissionStep) => {
+      const cur = gpsProgressRef.current;
+      const alreadyCompleted = cur.completedIds.includes(step.id);
+      const rewardKey = `activity:${step.id}`;
+      const shouldReward = !cur.rewardedIds.includes(rewardKey);
+      const nextCompleted = alreadyCompleted ? cur.completedIds : [...cur.completedIds, step.id];
+      const nextVisited = cur.visitedIds.includes(step.id)
+        ? cur.visitedIds
+        : [...cur.visitedIds, step.id];
+      const allDone = nextCompleted.length >= INTRO_TOUR_STEPS.length;
+      const next: GpsProgressState = {
+        ...cur,
+        visitedIds: nextVisited,
+        completedIds: nextCompleted,
+        rewardedIds: shouldReward ? [...cur.rewardedIds, rewardKey] : cur.rewardedIds,
+        introCompleted: cur.introCompleted || allDone,
+        guideSkipped: allDone ? false : cur.guideSkipped,
+      };
+      gpsProgressRef.current = next;
+      setGpsProgress(next);
+      saveGpsProgress(playerNameRef.current, next);
+      if (shouldReward) {
+        engineRef.current?.awardExternalScore(step.activityReward);
+      }
+      if (allDone && !cur.introCompleted) {
+        showToast(GPS_INTRO_COMPLETE_MESSAGE, 4800);
+      } else if (shouldReward) {
+        showToast(`Atividade concluída: ${step.shortLabel} (+${step.activityReward} pts)`, 2400);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSkipGpsGuide = useCallback(() => {
+    setGpsProgress((prev) => {
+      const next: GpsProgressState = { ...prev, guideSkipped: true };
+      gpsProgressRef.current = next;
+      saveGpsProgress(playerNameRef.current, next);
+      return next;
+    });
+    showToast('Exploração livre ativa. O GPS segue disponível no canto superior esquerdo.', 2800);
+  }, [showToast]);
+
+  const handleRestartGpsGuide = useCallback(() => {
+    setGpsOptionalTarget(null);
+    setGpsProgress((prev) => {
+      const next: GpsProgressState = {
+        ...prev,
+        // Mantém rewardedIds para nunca duplicar pontuação já recebida!
+        visitedIds: [],
+        interactedIds: [],
+        completedIds: [],
+        introCompleted: false,
+        guideSkipped: false,
+      };
+      gpsProgressRef.current = next;
+      saveGpsProgress(playerNameRef.current, next);
+      return next;
+    });
+    showToast(GPS_INTRO_OPENING_MESSAGE, 3600);
+  }, [showToast]);
 
   const buildRoomSeed = useCallback((): Omit<CloudRoomSnapshot, 'roomId' | 'ownerUid'> => {
     const snap = mpSnapshotRef.current;
@@ -1438,7 +1751,8 @@ export default function App() {
 
   const handleSetExhibitionImage = (projectId: string, dataUrl: string) => {
     if (!hudRef.current.isAdmin) return;
-    engineRef.current?.setExhibitionImage(projectId, dataUrl || null);
+    const isCleared = !dataUrl || dataUrl === EXHIBITION_IMAGE_CLEARED;
+    engineRef.current?.setExhibitionImage(projectId, isCleared ? null : dataUrl);
     mpRef.current?.sendExhibitionImage(projectId, dataUrl);
     try {
       const storageKey = `horta_exhibition_images_${roomId}`;
@@ -1452,7 +1766,7 @@ export default function App() {
     } catch {
       // Ignore
     }
-    showToast(dataUrl ? 'Imagem adicionada ao quadro!' : 'Imagem removida do quadro.');
+    showToast(isCleared ? 'Imagem removida do quadro.' : 'Imagem adicionada ao quadro!');
   };
 
   const handleCompostChallengeComplete = (correctCount: number) => {
@@ -1501,6 +1815,78 @@ export default function App() {
     setModal(null);
     setJoinModalOpen(true);
   };
+
+  const handleOpenParentsShowcase = useCallback(() => {
+    if (!hudRef.current.isAdmin) return;
+    engineRef.current?.exitPointerLock();
+    setActivitiesOpen(false);
+    setAdminModalOpen(false);
+    setFootballModalOpen(false);
+    setShareOpen(false);
+    setSettingsOpen(false);
+    setPresentationAutoPlay(false);
+    setPresentationOpen(false);
+    setControlsGuideOpen(false);
+    setModal(null);
+    setCapturedPhotoUrl(null);
+    setJoinModalOpen(false);
+    setIntroFollowUpJoin(false);
+    setIntroActive(false);
+    setParentsShowcaseOpen(true);
+  }, []);
+
+  const handleEndSession = useCallback(() => {
+    engineRef.current?.exitPointerLock();
+    setActivitiesOpen(false);
+    setAdminModalOpen(false);
+    setParentsShowcaseOpen(false);
+    setFootballModalOpen(false);
+    setShareOpen(false);
+    setSettingsOpen(false);
+    setPresentationAutoPlay(false);
+    setPresentationOpen(false);
+    setControlsGuideOpen(false);
+    setModal(null);
+    setCapturedPhotoUrl(null);
+    setJoinModalOpen(false);
+    setGoalCelebration(null);
+    setSaveCelebration(null);
+    setAreaBanner(null);
+    setToast(null);
+    setScoreGainBadge(null);
+    setGpsOptionalTarget(null);
+    setGpsTelemetry(null);
+    setGpsQuizOpen(false);
+    gpsOpeningShownRef.current = false;
+    lastBannerSpaceRef.current = null;
+    tourPointsRef.current = 0;
+    controlsGuideAutoShownRef.current = false;
+
+    mpRef.current?.sendProfile({
+      name: 'Visitante',
+      active: false,
+      resetSession: true,
+    });
+
+    setCurtainDark(true);
+    if (curtainTimerRef.current) clearTimeout(curtainTimerRef.current);
+    curtainTimerRef.current = window.setTimeout(() => {
+      engineRef.current?.returnToStartScreen(true);
+      setPlayerName('');
+      setJoined(false);
+      setIntroFollowUpJoin(false);
+      setIntroActive(false);
+      setMpSnapshot((prev) => ({
+        ...prev,
+        connected: false,
+        selfId: null,
+        isAdmin: false,
+      }));
+      window.setTimeout(() => {
+        setCurtainDark(false);
+      }, 100);
+    }, 260);
+  }, []);
 
   const handleVisitorJoin = (opts: {
     name: string;
@@ -1599,48 +1985,81 @@ export default function App() {
     engineRef.current?.playUiClick();
   };
 
-  const handleStopSpotify = () => {
-    setLocalAdminMusic(null);
-    if (mpSnapshot.adminWorld.roomMusic?.id) {
-      setDismissedRoomMusicId(mpSnapshot.adminWorld.roomMusic.id);
-    }
-    setSpotifyExpanded(false);
-    showToast('Player de música fechado');
-  };
+  // Fetch current global CULTIVANDO FM snapshot on initial load so visitors hear music right away
+  useEffect(() => {
+    let active = true;
+    fetch('/api/radio/state')
+      .then((r) => (r.ok ? (r.json() as Promise<RadioStateSnapshot>) : null))
+      .then((snap) => {
+        if (!active || !snap || !Array.isArray(snap.catalog)) return;
+        setMpSnapshot((prev) => {
+          if (prev.radio.updatedAt > snap.updatedAt && prev.radio.catalog.length > 0) return prev;
+          return { ...prev, radio: snap };
+        });
+      })
+      .catch(() => {
+        // WebSocket sync will still deliver authoritative radio state on connect
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const handleAdminSetMusic = (
-    draft: AdminMusicDraft | null,
-    broadcastToRoom: boolean
-  ) => {
-    if (!hudRef.current.isAdmin) return;
-    if (draft === null) {
-      setLocalAdminMusic(null);
-      setSpotifyExpanded(false);
-      if (broadcastToRoom) {
-        mpRef.current?.sendAdminAction('set_music', { music: null });
-        showToast('Música da sala parada para todos.');
-      }
+  // Initialize & dispose single-instance synchronized HTML5 audio player (zero overlap)
+  useEffect(() => {
+    const player = new DirectRadioPlayer({
+      onStatusChange: (info) => setRadioPlayerStatus(info),
+      onDurationDetected: (trackId, durationMs) => {
+        mpRef.current?.sendRadioReportDuration(trackId, durationMs);
+      },
+      onTrackEnded: (trackId) => {
+        mpRef.current?.sendRadioTrackEnded(trackId);
+      },
+    });
+    radioPlayerRef.current = player;
+    return () => {
+      player.dispose();
+      radioPlayerRef.current = null;
+    };
+  }, []);
+
+  // Synchronize player position & track with authoritative server radio snapshot
+  useEffect(() => {
+    void radioPlayerRef.current?.sync(mpSnapshot.radio, radioMuted);
+  }, [mpSnapshot.radio, radioMuted]);
+
+  const handleToggleRadioMute = () => {
+    if (!radioMuted && radioPlayerStatus.status === 'needs_interaction') {
+      void radioPlayerRef.current?.activateFromUserGesture();
+      showToast('Áudio da CULTIVANDO FM liberado.');
       return;
     }
-
-    setDismissedRoomMusicId(null);
-
-    if (broadcastToRoom) {
-      setLocalAdminMusic(null);
-      mpRef.current?.sendAdminAction('set_music', { music: draft });
-      setSpotifyExpanded(true);
-      showToast(`Tocando para toda a sala: ${draft.title}`);
-    } else {
-      const solo: RoomMusicState = {
-        ...draft,
-        id: `solo_${Date.now().toString(36)}`,
-        setBy: playerNameRef.current.trim() || 'ADM',
-        setAt: Date.now(),
-      };
-      setLocalAdminMusic(solo);
-      setSpotifyExpanded(true);
-      showToast(`Tocando só para você: ${draft.title}`);
+    const next = !radioMuted;
+    setRadioMuted(next);
+    radioPlayerRef.current?.setLocalMuted(next);
+    try {
+      localStorage.setItem('horta_radio_muted', next ? '1' : '0');
+    } catch {
+      // Ignore storage error
     }
+    if (!next) {
+      void radioPlayerRef.current?.activateFromUserGesture();
+    }
+    showToast(
+      next
+        ? 'Rádio silenciada só para você (sons do jogo mantidos).'
+        : mpSnapshot.radio.catalog.length > 0
+          ? 'Áudio da CULTIVANDO FM ativado.'
+          : 'Áudio da rádio ativado (aguardando músicas do administrador).'
+    );
+  };
+
+  const handleRadioAction = (action: string, payload: Record<string, unknown> = {}) => {
+    if (!hudRef.current.isAdmin) {
+      showToast('Apenas administradores podem controlar a CULTIVANDO FM.');
+      return;
+    }
+    mpRef.current?.sendRadioAction(action, payload);
   };
 
   const handleAdminAction = (action: string, payload: Record<string, unknown> = {}) => {
@@ -1803,21 +2222,41 @@ export default function App() {
         </div>
       )}
 
-      {/* Cinematic Animated Opening Presentation over the real 3D world */}
-      <PresentationManager
-        active={introActive}
-        engineRef={engineRef}
-        initialMuted={soundMuted}
-        restoreRoofVisible={telhadoVisible}
-        restoreSombriteVisible={sombriteVisible}
-        restoreLabelsVisible={labelsVisible}
-        onComplete={() => setIntroActive(false)}
-      />
+      {/* Cinematic Animated Opening Presentation (lazy-loaded on demand; supports Admin-only continuous TV loop) */}
+      {(introActive || (parentsShowcaseOpen && hud.isAdmin)) && (
+        <Suspense fallback={null}>
+          <PresentationManager
+            active={introActive || (parentsShowcaseOpen && hud.isAdmin)}
+            engineRef={engineRef}
+            initialMuted={soundMuted}
+            initialLoop={parentsShowcaseOpen && hud.isAdmin}
+            isAdmin={hud.isAdmin}
+            tvMode={parentsShowcaseOpen && hud.isAdmin}
+            ctaLabel={
+              introFollowUpJoin && !parentsShowcaseOpen && !joined
+                ? 'ESCOLHER PERSONAGEM'
+                : undefined
+            }
+            restoreRoofVisible={telhadoVisible}
+            restoreSombriteVisible={sombriteVisible}
+            restoreLabelsVisible={labelsVisible}
+            onComplete={() => {
+              const shouldOpenJoin = introFollowUpJoin && !parentsShowcaseOpen && !joined;
+              setIntroActive(false);
+              setParentsShowcaseOpen(false);
+              setIntroFollowUpJoin(false);
+              if (shouldOpenJoin) {
+                setJoinModalOpen(true);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Clean Botanical Start Screen (CULTIVANDO O FUTURO), Gear Settings & Tour Curtain */}
       <StartOverlay
         phase={hud.phase}
-        hiddenByIntro={introActive}
+        hiddenByIntro={introActive || parentsShowcaseOpen}
         joinModalOpen={joinModalOpen}
         settingsOpen={settingsOpen}
         curtainDark={curtainDark}
@@ -1834,15 +2273,27 @@ export default function App() {
         audioSettings={audioSettings}
         isMobileTouch={isMobileTouch}
         isLandscape={isLandscape}
+        isAdmin={hud.isAdmin}
         onPressPlay={() => {
           engineRef.current?.unlockAudio();
           engineRef.current?.playUiClick();
-          setJoinModalOpen(true);
+          void radioPlayerRef.current?.activateFromUserGesture();
+          setSettingsOpen(false);
+          setCurtainDark(true);
+          if (curtainTimerRef.current) clearTimeout(curtainTimerRef.current);
+          curtainTimerRef.current = window.setTimeout(() => {
+            setIntroFollowUpJoin(true);
+            setIntroActive(true);
+            curtainTimerRef.current = window.setTimeout(() => {
+              setCurtainDark(false);
+            }, 140);
+          }, 220);
         }}
+        onOpenParentsShowcase={hud.isAdmin ? handleOpenParentsShowcase : undefined}
         onReplayIntro={() => {
           setSettingsOpen(false);
           setJoinModalOpen(false);
-          setSpotifyExpanded(false);
+          setIntroFollowUpJoin(false);
           setIntroActive(true);
         }}
         onOpenSettings={() => {
@@ -1870,29 +2321,48 @@ export default function App() {
 
       {/* Live Chat Pill & Expandable Feed */}
       <LiveChatOverlay
-        visible={!introActive && hud.phase === 'play' && !activitiesOpen && !hud.photoMode}
+        visible={
+          !introActive &&
+          !parentsShowcaseOpen &&
+          hud.phase === 'play' &&
+          !activitiesOpen &&
+          !hud.photoMode
+        }
         messages={mpSnapshot.chat}
         playersCount={mpSnapshot.players.length}
         onSendChat={(text) => mpRef.current?.sendChat(text)}
       />
 
-      {/* Minimal Top HUD: Unboxed Area Banner, Admin & Menu Buttons */}
-      <TopBar
-        hud={hud}
-        areaBanner={areaBanner}
-        unreadChat={unreadChat}
-        activitiesOpen={activitiesOpen}
-        onToggleActivities={() => {
-          setActivitiesOpen((o) => !o);
-          setModal(null);
-          setAdminModalOpen(false);
-        }}
-        onOpenAdmin={() => {
-          setActivitiesOpen(false);
-          setModal(null);
-          setAdminModalOpen(true);
-        }}
-      />
+      {/* Minimal Top HUD: Unboxed Area Banner, Admin, End Session & Menu Buttons */}
+      {!parentsShowcaseOpen && (
+        <TopBar
+          hud={hud}
+          areaBanner={toast ? null : areaBanner}
+          unreadChat={unreadChat}
+          activitiesOpen={activitiesOpen}
+          radioMuted={radioMuted}
+          radioPlaying={mpSnapshot.radio.isPlaying && Boolean(mpSnapshot.radio.currentTrackId)}
+          radioTrackLabel={(() => {
+            const t = mpSnapshot.radio.catalog.find(
+              (item) => item.id === mpSnapshot.radio.currentTrackId
+            );
+            return t ? `${t.title} — ${t.artist}` : null;
+          })()}
+          radioNeedsInteraction={radioPlayerStatus.status === 'needs_interaction'}
+          onToggleRadioMute={handleToggleRadioMute}
+          onToggleActivities={() => {
+            setActivitiesOpen((o) => !o);
+            setModal(null);
+            setAdminModalOpen(false);
+          }}
+          onOpenAdmin={() => {
+            setActivitiesOpen(false);
+            setModal(null);
+            setAdminModalOpen(true);
+          }}
+          onEndSession={handleEndSession}
+        />
+      )}
 
       {/* Global Admin Announcement Banner (explicit admin broadcast only) */}
       {activeAnnouncement && (
@@ -1920,10 +2390,21 @@ export default function App() {
         </div>
       )}
 
-      {/* Personal Feedback Toast (Zero Spam: Own actions only, 1.7s) */}
+      {/* Personal Feedback Toast (Zero Spam: Own actions only) */}
       {toast && hud.phase === 'play' && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 pointer-events-none bg-[#0b1b13]/95 text-[#f5efe2] border border-[#86efac]/45 px-4 py-2 rounded-xl text-xs font-semibold shadow-lg whitespace-nowrap max-w-[90vw] truncate">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-40 pointer-events-none bg-[#0b1b13]/95 text-[#f5efe2] border border-[#86efac]/45 px-4 py-2 rounded-xl text-xs font-semibold shadow-lg text-center max-w-[min(520px,90vw)] leading-snug">
           {toast}
+        </div>
+      )}
+
+      {/* Discreet animated score gain readout (+pts) */}
+      {scoreGainBadge && hud.phase === 'play' && !introActive && !parentsShowcaseOpen && (
+        <div
+          key={scoreGainBadge.id}
+          aria-live="polite"
+          className="fixed top-[58px] right-4 z-40 pointer-events-none rounded-lg border border-[#e9c46a]/65 bg-[#0b1b13]/94 px-2.5 py-1 font-[var(--font-mono)] text-xs font-extrabold tabular-nums text-[#e9c46a] shadow-lg transition-all duration-300"
+        >
+          +{scoreGainBadge.delta} pts
         </div>
       )}
 
@@ -1954,7 +2435,7 @@ export default function App() {
       )}
 
       {/* Bottom Dock (Only when in Mapa 3D Orbit Mode during play) */}
-      {!introActive && hud.phase === 'play' && hud.mode === 'o' && (
+      {!introActive && !parentsShowcaseOpen && hud.phase === 'play' && hud.mode === 'o' && (
         <ControlDock
           hud={hud}
           onCameraPreset={handleCameraPreset}
@@ -1965,10 +2446,44 @@ export default function App() {
         />
       )}
 
+      {/* GPS Navigation & Guided Initial Exploration HUD */}
+      <GpsGuideHud
+        visible={
+          !introActive &&
+          !parentsShowcaseOpen &&
+          hud.phase === 'play' &&
+          hud.mode === 'e' &&
+          !hud.photoMode &&
+          !activitiesOpen &&
+          !adminModalOpen &&
+          modal === null
+        }
+        isTouchDevice={isMobileTouch}
+        introCompleted={gpsProgress.introCompleted}
+        guideSkipped={gpsProgress.guideSkipped}
+        activeIntroStep={activeIntroStep}
+        completedStepIds={gpsProgress.completedIds}
+        visitedStepIds={gpsProgress.visitedIds}
+        interactedStepIds={gpsProgress.interactedIds}
+        optionalTarget={gpsOptionalTarget}
+        telemetry={gpsTelemetry}
+        onCompleteStepActivity={handleCompleteGpsStepActivity}
+        onSkipGuide={handleSkipGpsGuide}
+        onRestartGuide={handleRestartGpsGuide}
+        onSelectOptionalTarget={(wp) => {
+          setGpsOptionalTarget(wp);
+          if (wp) {
+            showToast(`GPS apontando para: ${wp.label}`, 1800);
+          }
+        }}
+        onQuizOpenChange={setGpsQuizOpen}
+      />
+
       {/* Multi-Touch & Desktop First-Person HUD Controls */}
       <ExploreControls
-        visible={!introActive && hud.phase === 'play' && hud.mode === 'e'}
+        visible={!introActive && !parentsShowcaseOpen && hud.phase === 'play' && hud.mode === 'e'}
         showTouchControls={isMobileTouch}
+        modalOpen={modal !== null || gpsQuizOpen}
         contextAction={hud.contextAction}
         hasSpray={hud.hasSpray}
         sprayActive={hud.sprayActive}
@@ -2027,7 +2542,14 @@ export default function App() {
 
       {/* Chromebook / Desktop First-Person Controls Guide & Touchpad Capture Cue */}
       <ControlsGuidePanel
-        visible={!introActive && !isMobileTouch && hud.phase === 'play' && hud.mode === 'e' && !hud.photoMode}
+        visible={
+          !introActive &&
+          !parentsShowcaseOpen &&
+          !isMobileTouch &&
+          hud.phase === 'play' &&
+          hud.mode === 'e' &&
+          !hud.photoMode
+        }
         expanded={controlsGuideOpen}
         pointerLocked={hud.pointerLocked}
         touchpadGlideActive={hud.touchpadGlideActive}
@@ -2092,7 +2614,7 @@ export default function App() {
         onReplayIntro={() => {
           setActivitiesOpen(false);
           setPresentationOpen(false);
-          setSpotifyExpanded(false);
+          setIntroFollowUpJoin(false);
           setIntroActive(true);
         }}
         onChangeQualityMode={(mode: QualityMode) => {
@@ -2147,22 +2669,12 @@ export default function App() {
           setRainOn(next);
           engineRef.current?.setRain(next);
         }}
-        activeRoomMusic={
-          localAdminMusic ||
-          (mpSnapshot.adminWorld.roomMusic &&
-          mpSnapshot.adminWorld.roomMusic.id !== dismissedRoomMusicId
-            ? mpSnapshot.adminWorld.roomMusic
-            : null)
-        }
-        onStopRoomMusic={handleStopSpotify}
-        onExpandRoomMusic={() => {
-          setSpotifyExpanded(true);
-          if (isMobileTouch) setActivitiesOpen(false);
-        }}
         onOpenAdminMusic={() => {
           setAdminInitialTab('musica');
           setAdminModalOpen(true);
         }}
+        onOpenParentsShowcase={hud.isAdmin ? handleOpenParentsShowcase : undefined}
+        onEndSession={handleEndSession}
         requestedTab={requestedDrawerTab}
         requestedSettingsCategory={requestedSettingsCategory}
         onClearRequestedTab={() => {
@@ -2248,10 +2760,13 @@ export default function App() {
             onClose={() => setAdminModalOpen(false)}
             hud={hud}
             adminWorld={mpSnapshot.adminWorld}
+            radio={mpSnapshot.radio}
+            playerStatus={radioPlayerStatus}
             players={mpSnapshot.players}
             selfId={mpSnapshot.selfId}
             getAdminToken={() => mpRef.current?.getAdminToken() ?? null}
-            onSetMusic={handleAdminSetMusic}
+            onRadioAction={handleRadioAction}
+            onNotify={showToast}
             onToggleFly={() => engineRef.current?.setAdminFly(!hud.adminFly)}
             onToggleNoclip={() => engineRef.current?.setAdminNoclip(!hud.adminNoclip)}
             onToggleSuperJump={() => engineRef.current?.setAdminSuperJump(!hud.adminSuperJump)}
@@ -2261,6 +2776,7 @@ export default function App() {
             onAction={handleAdminAction}
             onRunTest={(testId) => engineRef.current?.runAdminTest(testId)}
             onTeleportTo={(x, z) => engineRef.current?.teleportTo(x, z)}
+            onOpenParentsShowcase={handleOpenParentsShowcase}
           />
         </Suspense>
       )}
@@ -2268,7 +2784,7 @@ export default function App() {
       {/* 2-Step Visitor / Student Setup Modal */}
       <StudentJoinModal
         open={joinModalOpen}
-        canCancel={joined}
+        canCancel={true}
         role={role}
         roomId={roomId}
         initialColor={playerColor}
@@ -2364,6 +2880,8 @@ export default function App() {
         exhibitionLikes={mpSnapshot.exhibitionLikes}
         exhibitionImages={mpSnapshot.exhibitionImages}
         likedProjects={likedProjects}
+        rankingEntries={mergedRankingEntries}
+        currentPlayerName={playerName}
         onClose={() => setModal(null)}
         onAdoptTire={handleAdoptTire}
         onWriteChalkboard={handleWriteChalkboard}
@@ -2382,31 +2900,36 @@ export default function App() {
         onNextTourStop={handleNextTourStop}
       />
 
-      {/* Persistent Media Player Dock (Active only when Admin DJ sets link-based room music) */}
-      <SpotifyPlayerDock
-        station={null}
-        roomMusic={
-          localAdminMusic ||
-          (mpSnapshot.adminWorld.roomMusic &&
-          mpSnapshot.adminWorld.roomMusic.id !== dismissedRoomMusicId
-            ? mpSnapshot.adminWorld.roomMusic
-            : null)
+      {/* Optional privacy-enhanced YouTube audio iframe when the active radio track is a YouTube link */}
+      {(() => {
+        if (radioMuted || !mpSnapshot.radio.isPlaying) return null;
+        const activeTrack = mpSnapshot.radio.catalog.find(
+          (item) => item.id === mpSnapshot.radio.currentTrackId
+        );
+        if (
+          !activeTrack ||
+          activeTrack.source !== 'youtube' ||
+          !activeTrack.youtubeId ||
+          !/^[a-zA-Z0-9_-]{11}$/.test(activeTrack.youtubeId)
+        ) {
+          return null;
         }
-        expanded={spotifyExpanded}
-        hideChip={introActive || hud.photoMode || hud.phase === 'tour' || hud.phase === 'gate'}
-        onSetExpanded={setSpotifyExpanded}
-        onPrevStation={() => undefined}
-        onNextStation={() => undefined}
-        onOpenCatalog={() => {
-          setModal(null);
-          setAdminModalOpen(false);
-          setRequestedDrawerTab('ambiente');
-          setRequestedSettingsCategory('audio');
-          setActivitiesOpen(true);
-          if (isMobileTouch) setSpotifyExpanded(false);
-        }}
-        onClose={handleStopSpotify}
-      />
+        const startSec = Math.floor(
+          computeSyncedPositionMs(mpSnapshot.radio, mpSnapshot.radio.serverNow || Date.now()) / 1000
+        );
+        const src = `https://www.youtube-nocookie.com/embed/${activeTrack.youtubeId}?autoplay=1&rel=0&start=${Math.max(0, startSec)}`;
+        return (
+          <iframe
+            key={`yt-radio-${activeTrack.id}-${activeTrack.youtubeId}`}
+            title={`CULTIVANDO FM: ${activeTrack.title}`}
+            src={src}
+            allow="autoplay; encrypted-media"
+            aria-hidden="true"
+            tabIndex={-1}
+            className="fixed -left-[4000px] -top-[4000px] w-[200px] h-[200px] opacity-0 pointer-events-none"
+          />
+        );
+      })()}
 
       {/* Fullscreen GOL! Celebration with Flying Letters */}
       <GoalCelebrationOverlay celebration={goalCelebration} />

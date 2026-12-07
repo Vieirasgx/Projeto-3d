@@ -5,6 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
+import {
+  classifySubmittedMusicLink,
+  deriveTitleFromUrl,
+  isValidUploadedFileId,
+  MAX_RADIO_UPLOAD_BYTES,
+  type AllowedAudioExtension,
+  type PersistedRadioState,
+  type RadioPlaybackMode,
+} from './src/shared/radioCatalog.ts';
+import { RadioStationEngine } from './src/shared/radioEngine.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -38,15 +48,13 @@ type SkyPreset = 'dia' | 'por-do-sol' | 'noite' | 'chuva';
 type GoalCelebrationType = 'supremo' | 'normal' | 'equipe' | 'contra';
 type SaveCelebrationType = 'defesaca' | 'milagre';
 
-type SpotifyEmbedType = 'playlist' | 'artist' | 'track' | 'album';
-type RoomMusicSource = 'spotify' | 'youtube' | 'audio';
+type RoomMusicSource = 'youtube' | 'audio';
 
 interface RoomMusicState {
   id: string;
   source: RoomMusicSource;
   title: string;
   subtitle: string;
-  embedType?: SpotifyEmbedType;
   mediaId?: string;
   audioUrl?: string;
   artworkUrl?: string;
@@ -132,6 +140,7 @@ interface RoomState {
   footballScores: FootballScores;
   exhibitionLikes: Record<string, number>;
   exhibitionImages: Record<string, string>;
+  radio: RadioStationEngine;
   hydratedFromCloud: boolean;
   lastActivity: number;
 }
@@ -145,84 +154,180 @@ interface AdminSessionRecord {
 }
 const adminSessions = new Map<string, AdminSessionRecord>();
 
-function parseAllowedSpotifyLink(
-  raw: string
-): { embedType: SpotifyEmbedType; spotifyId: string } | null {
-  const trimmed = raw.trim().slice(0, 400);
-  if (!trimmed) return null;
-  const uriMatch = /^spotify:(track|playlist|album|artist):([a-zA-Z0-9]{22})$/.exec(trimmed);
-  if (uriMatch) {
-    return { embedType: uriMatch[1] as SpotifyEmbedType, spotifyId: uriMatch[2] };
-  }
-  try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const u = new URL(withProto);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-    const host = u.hostname.toLowerCase();
-    if (host !== 'open.spotify.com' && host !== 'play.spotify.com') return null;
-    const m =
-      /^\/(?:embed\/)?(?:intl-[a-z-]+\/)?(track|playlist|album|artist)\/([a-zA-Z0-9]{22})(?:\/|$)/.exec(
-        u.pathname
-      );
-    if (!m) return null;
-    return { embedType: m[1] as SpotifyEmbedType, spotifyId: m[2] };
-  } catch {
-    return null;
+// ---- Persistent CULTIVANDO FM Audio File Storage & Magic-Byte Validation ----
+const RADIO_UPLOADS_DIR = path.resolve(__dirname, '.radio-uploads');
+const RADIO_CATALOG_FILE = path.join(RADIO_UPLOADS_DIR, 'catalog.json');
+
+const AUDIO_MIME_BY_EXT: Record<AllowedAudioExtension, string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  webm: 'audio/webm',
+  flac: 'audio/flac',
+};
+
+function ensureRadioUploadsDir(): void {
+  if (!fs.existsSync(RADIO_UPLOADS_DIR)) {
+    fs.mkdirSync(RADIO_UPLOADS_DIR, { recursive: true });
   }
 }
 
-function parseAllowedYouTubeLink(raw: string): { videoId: string } | null {
-  const trimmed = raw.trim().slice(0, 400);
-  if (!trimmed) return null;
-  try {
-    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-    const u = new URL(withProto);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
-    const host = u.hostname.toLowerCase();
-    let candidate = '';
-    if (host === 'youtu.be') {
-      candidate = u.pathname.split('/').filter(Boolean)[0] || '';
-    } else if (
-      host === 'youtube.com' ||
-      host === 'www.youtube.com' ||
-      host === 'm.youtube.com' ||
-      host === 'music.youtube.com' ||
-      host === 'www.youtube-nocookie.com'
-    ) {
-      if (u.pathname === '/watch') {
-        candidate = u.searchParams.get('v') || '';
-      } else {
-        const m = /^\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})(?:\/|$)/.exec(u.pathname);
-        if (m) candidate = m[1];
-      }
-    } else {
-      return null;
+function resolveSafeUploadPath(fileId: string): string | null {
+  if (!isValidUploadedFileId(fileId)) return null;
+  const target = path.resolve(RADIO_UPLOADS_DIR, fileId);
+  if (!target.startsWith(RADIO_UPLOADS_DIR + path.sep)) return null;
+  return target;
+}
+
+function getExtFromFilenameHint(raw: string): AllowedAudioExtension | null {
+  const m = /\.(mp3|wav|ogg|m4a|aac|webm|flac)$/i.exec(String(raw || '').trim());
+  return m ? (m[1].toLowerCase() as AllowedAudioExtension) : null;
+}
+
+/**
+ * Inspects actual file header magic bytes to confirm the uploaded payload is a real
+ * audio file (rejects HTML, JS, SVG, PDF, ZIP, images, and disguised executables).
+ */
+function detectAudioFormatFromMagicBytes(
+  buf: Buffer,
+  filenameHint = ''
+): { ext: AllowedAudioExtension; mime: string } | null {
+  if (!Buffer.isBuffer(buf) || buf.length < 16 || buf.length > MAX_RADIO_UPLOAD_BYTES) {
+    return null;
+  }
+
+  // Explicitly block text/markup/archive/image signatures even if trailing bytes exist
+  const headAscii = buf.subarray(0, 16).toString('latin1').trimStart().toLowerCase();
+  if (
+    headAscii.startsWith('<') ||
+    headAscii.startsWith('pk\x03\x04') ||
+    headAscii.startsWith('%pdf') ||
+    headAscii.startsWith('gif8') ||
+    headAscii.startsWith('\x7felf') ||
+    headAscii.startsWith('mz')
+  ) {
+    return null;
+  }
+  // PNG or JPEG
+  if (
+    (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+    (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+  ) {
+    return null;
+  }
+
+  // WAV: "RIFF"...."WAVE"
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x41 &&
+    buf[10] === 0x56 &&
+    buf[11] === 0x45
+  ) {
+    return { ext: 'wav', mime: AUDIO_MIME_BY_EXT.wav };
+  }
+
+  // OGG / Opus: "OggS"
+  if (buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) {
+    return { ext: 'ogg', mime: AUDIO_MIME_BY_EXT.ogg };
+  }
+
+  // FLAC: "fLaC"
+  if (buf[0] === 0x66 && buf[1] === 0x4c && buf[2] === 0x61 && buf[3] === 0x43) {
+    return { ext: 'flac', mime: AUDIO_MIME_BY_EXT.flac };
+  }
+
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { ext: 'webm', mime: AUDIO_MIME_BY_EXT.webm };
+  }
+
+  // M4A / MP4 ISO Base Media: "ftyp" at offset 4
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString('latin1');
+    if (/^(M4A |M4B |isom|iso2|mp41|mp42|dash|qt  |3gp4|F4A )/.test(brand)) {
+      return { ext: 'm4a', mime: AUDIO_MIME_BY_EXT.m4a };
     }
-    return /^[a-zA-Z0-9_-]{11}$/.test(candidate) ? { videoId: candidate } : null;
+  }
+
+  // MP3 with ID3v2 header: "ID3"
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+    return { ext: 'mp3', mime: AUDIO_MIME_BY_EXT.mp3 };
+  }
+
+  // ADTS AAC frame sync (12 bits 1s, layer == 00)
+  if (buf[0] === 0xff && (buf[1] & 0xf6) === 0xf0) {
+    return { ext: 'aac', mime: AUDIO_MIME_BY_EXT.aac };
+  }
+
+  // Raw MPEG Audio frame sync (MP3 / MP2, non-zero layer)
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x06) !== 0x00) {
+    const hint = getExtFromFilenameHint(filenameHint);
+    if (hint === 'aac') return { ext: 'aac', mime: AUDIO_MIME_BY_EXT.aac };
+    return { ext: 'mp3', mime: AUDIO_MIME_BY_EXT.mp3 };
+  }
+
+  return null;
+}
+
+function loadPersistedRadioState(): PersistedRadioState | null {
+  try {
+    if (!fs.existsSync(RADIO_CATALOG_FILE)) return null;
+    const raw = fs.readFileSync(RADIO_CATALOG_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as PersistedRadioState;
+    if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.catalog)) return null;
+    return parsed;
   } catch {
     return null;
   }
 }
 
-function isTrustedItunesAudioUrl(raw: unknown): raw is string {
-  if (typeof raw !== 'string' || raw.length > 500) return false;
+const globalRadio = new RadioStationEngine();
+(() => {
+  const persisted = loadPersistedRadioState();
+  if (persisted) {
+    globalRadio.loadPersistedState(persisted, Date.now(), (fileId) => {
+      const p = resolveSafeUploadPath(fileId);
+      return Boolean(p && fs.existsSync(p));
+    });
+  }
+})();
+
+function persistGlobalRadioState(): void {
   try {
-    const u = new URL(raw);
-    return u.protocol === 'https:' && u.hostname.toLowerCase() === 'audio-ssl.itunes.apple.com';
-  } catch {
-    return false;
+    ensureRadioUploadsDir();
+    const tmpFile = `${RADIO_CATALOG_FILE}.${randomBytes(6).toString('hex')}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(globalRadio.toPersistedState(), null, 2), 'utf8');
+    fs.renameSync(tmpFile, RADIO_CATALOG_FILE);
+  } catch (err) {
+    console.warn('Falha ao salvar catálogo da rádio CULTIVANDO FM:', err);
   }
 }
 
-function isTrustedArtworkUrl(raw: unknown): raw is string {
-  if (typeof raw !== 'string' || raw.length > 500) return false;
+function deleteUnreferencedUploadedFile(fileId: string | undefined): void {
+  if (!fileId || !isValidUploadedFileId(fileId)) return;
+  if (globalRadio.getReferencedFileIds().has(fileId)) return;
+  const target = resolveSafeUploadPath(fileId);
+  if (!target) return;
   try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase();
-    return /^is\d+-ssl\.mzstatic\.com$/.test(h) || h === 'i.ytimg.com';
+    if (fs.existsSync(target)) fs.unlinkSync(target);
   } catch {
-    return false;
+    // Ignore cleanup errors
+  }
+}
+
+function broadcastGlobalRadioState(now: number = Date.now()): void {
+  const payload = {
+    type: 'radio:state',
+    radio: globalRadio.getSnapshot(now),
+  };
+  for (const room of rooms.values()) {
+    broadcast(room, payload);
   }
 }
 
@@ -236,30 +341,6 @@ function sanitizeRoomMusicPayload(
   const title = sanitizeText(obj.title, 72) || 'Música da sala';
   const subtitle = sanitizeText(obj.subtitle, 84) || 'Colocada pelo administrador';
   const now = Date.now();
-
-  if (source === 'spotify') {
-    const embedType = String(obj.embedType || '');
-    const mediaId = String(obj.mediaId || '');
-    if (
-      (embedType === 'track' ||
-        embedType === 'playlist' ||
-        embedType === 'album' ||
-        embedType === 'artist') &&
-      /^[a-zA-Z0-9]{22}$/.test(mediaId)
-    ) {
-      return {
-        id: `sp_${embedType}_${mediaId}_${now.toString(36)}`,
-        source: 'spotify',
-        title,
-        subtitle,
-        embedType,
-        mediaId,
-        setBy: adminName,
-        setAt: now,
-      };
-    }
-    return null;
-  }
 
   if (source === 'youtube') {
     const mediaId = String(obj.mediaId || '');
@@ -276,21 +357,6 @@ function sanitizeRoomMusicPayload(
       };
     }
     return null;
-  }
-
-  if (source === 'audio') {
-    if (!isTrustedItunesAudioUrl(obj.audioUrl)) return null;
-    const artworkUrl = isTrustedArtworkUrl(obj.artworkUrl) ? obj.artworkUrl : undefined;
-    return {
-      id: `au_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      source: 'audio',
-      title,
-      subtitle,
-      audioUrl: obj.audioUrl,
-      artworkUrl,
-      setBy: adminName,
-      setAt: now,
-    };
   }
 
   return null;
@@ -363,10 +429,12 @@ function getOrCreateRoom(roomId: string): RoomState {
       exhibitionLikes: {
         'proj-pneus': 0,
         'proj-compostagem': 0,
+        'proj-sala1-3': 0,
+        'proj-sala1-4': 0,
         'proj-irrigacao': 0,
-        'proj-sombrite': 0,
       },
       exhibitionImages: {},
+      radio: globalRadio,
       hydratedFromCloud: false,
       lastActivity: Date.now(),
     };
@@ -404,150 +472,254 @@ async function startServer() {
     });
   });
 
-  // Admin-only music search (queries fixed official iTunes BR Search API — zero arbitrary URL fetch)
-  app.get('/api/admin/music/search', async (req, res) => {
-    const session = findVerifiedAdminSession(req.headers.authorization);
-    if (!session) {
-      res.status(403).json({ error: 'Apenas o administrador pode pesquisar músicas.' });
-      return;
-    }
-    const now = Date.now();
-    if (now - session.lastMusicReqAt < 350) {
-      res.status(429).json({ error: 'Aguarde um instante antes de pesquisar novamente.' });
-      return;
-    }
-    session.lastMusicReqAt = now;
-
-    const q = sanitizeText(req.query.q, 80);
-    if (q.length < 2) {
-      res.json({ results: [] });
-      return;
-    }
-
-    try {
-      const apiUrl = new URL('https://itunes.apple.com/search');
-      apiUrl.searchParams.set('term', q);
-      apiUrl.searchParams.set('entity', 'song');
-      apiUrl.searchParams.set('country', 'BR');
-      apiUrl.searchParams.set('limit', '12');
-
-      const upstream = await fetch(apiUrl.toString(), {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!upstream.ok) {
-        res.status(502).json({ error: 'Falha ao consultar catálogo de músicas.' });
-        return;
-      }
-      const data = (await upstream.json()) as {
-        results?: Array<Record<string, unknown>>;
-      };
-      const results = (Array.isArray(data.results) ? data.results : [])
-        .filter((item) => isTrustedItunesAudioUrl(item.previewUrl))
-        .slice(0, 10)
-        .map((item) => {
-          const trackId = String(item.trackId ?? '');
-          const trackName = sanitizeText(item.trackName, 70) || 'Faixa';
-          const artistName = sanitizeText(item.artistName, 50) || 'Artista';
-          const albumName = sanitizeText(item.collectionName, 50);
-          const rawArt = String(item.artworkUrl100 ?? '').replace('100x100bb', '200x200bb');
-          const artworkUrl = isTrustedArtworkUrl(rawArt) ? rawArt : undefined;
-          return {
-            id: `itunes_${trackId}`,
-            title: trackName,
-            artist: artistName,
-            subtitle: albumName ? `${artistName} · ${albumName}` : artistName,
-            audioUrl: String(item.previewUrl),
-            artworkUrl,
-            durationMs: clampNum(item.trackTimeMillis, 0, 900000, 30000),
-          };
-        });
-      res.json({ results });
-    } catch {
-      res.status(502).json({ error: 'Não foi possível pesquisar agora. Tente novamente.' });
-    }
+  // ---- CULTIVANDO FM Direct Audio File Upload, Range Streaming & Link Validation ----
+  app.get('/api/radio/state', (_req, res) => {
+    res.json(globalRadio.getSnapshot(Date.now()));
   });
 
-  // Admin-only music link resolver (reconstructs canonical Spotify/YouTube URLs before oEmbed lookup)
-  app.get('/api/admin/music/resolve', async (req, res) => {
+  app.get('/api/room/:roomId/radio', (_req, res) => {
+    res.json(globalRadio.getSnapshot(Date.now()));
+  });
+
+  // Stream uploaded audio file with HTTP Range (206 Partial Content) support for synchronized playback
+  app.get('/api/radio/audio/:fileId', (req, res) => {
+    const fileId = String(req.params.fileId || '');
+    const targetPath = resolveSafeUploadPath(fileId);
+    if (!targetPath) {
+      res.status(400).json({ error: 'Identificador de áudio inválido.' });
+      return;
+    }
+
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(targetPath);
+      if (!stat.isFile()) {
+        res.status(404).json({ error: 'Áudio não encontrado.' });
+        return;
+      }
+    } catch {
+      res.status(404).json({ error: 'Áudio não encontrado.' });
+      return;
+    }
+
+    const ext = fileId.split('.').pop() as AllowedAudioExtension;
+    const contentType = AUDIO_MIME_BY_EXT[ext] || 'application/octet-stream';
+    const totalSize = stat.size;
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const rangeHeader = req.headers.range;
+    if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (!m) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const start = m[1] ? Number(m[1]) : 0;
+      const end = m[2] ? Math.min(totalSize - 1, Number(m[2])) : totalSize - 1;
+      if (
+        !Number.isInteger(start) ||
+        !Number.isInteger(end) ||
+        start < 0 ||
+        start > end ||
+        start >= totalSize
+      ) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(targetPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(totalSize));
+    fs.createReadStream(targetPath).pipe(res);
+  });
+
+  // Admin-only raw audio file upload (MP3, WAV, OGG, M4A, AAC, WebM, FLAC — up to 25 MB)
+  const rawAudioUploadParser = express.raw({
+    type: () => true,
+    limit: MAX_RADIO_UPLOAD_BYTES,
+  });
+
+  app.post(
+    '/api/admin/radio/upload',
+    (req, res, next) => {
+      const session = findVerifiedAdminSession(req.headers.authorization);
+      if (!session) {
+        res.status(403).json({ error: 'Apenas o administrador pode enviar arquivos de música.' });
+        return;
+      }
+      const now = Date.now();
+      if (now - session.lastMusicReqAt < 400) {
+        res.status(429).json({ error: 'Aguarde um instante antes de enviar outro arquivo.' });
+        return;
+      }
+      session.lastMusicReqAt = now;
+      next();
+    },
+    (req, res, next) => {
+      rawAudioUploadParser(req, res, (err: unknown) => {
+        if (err) {
+          const status =
+            typeof err === 'object' &&
+            err !== null &&
+            'status' in err &&
+            Number((err as { status?: unknown }).status) === 413
+              ? 413
+              : 400;
+          res.status(status).json({
+            error:
+              status === 413
+                ? 'Arquivo muito grande. O limite máximo por música é 25 MB.'
+                : 'Não foi possível ler o arquivo enviado.',
+          });
+          return;
+        }
+        next();
+      });
+    },
+    (req, res) => {
+      const session = findVerifiedAdminSession(req.headers.authorization);
+      if (!session) {
+        res.status(403).json({ error: 'Sessão de administrador inválida.' });
+        return;
+      }
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length < 16) {
+        res.status(400).json({ error: 'Envie um arquivo de áudio válido (MP3, WAV, OGG, M4A, AAC, WebM ou FLAC).' });
+        return;
+      }
+      if (buf.length > MAX_RADIO_UPLOAD_BYTES) {
+        res.status(413).json({ error: 'Arquivo muito grande. O limite máximo por música é 25 MB.' });
+        return;
+      }
+
+      const filenameHint = sanitizeText(req.query.filename, 140);
+      const detected = detectAudioFormatFromMagicBytes(buf, filenameHint);
+      if (!detected) {
+        res.status(400).json({
+          error:
+            'Formato não reconhecido ou bloqueado. Envie um arquivo de áudio real (MP3, WAV, OGG, M4A, AAC, WebM ou FLAC).',
+        });
+        return;
+      }
+
+      const fileId = `${randomBytes(16).toString('hex')}.${detected.ext}`;
+      const targetPath = resolveSafeUploadPath(fileId);
+      if (!targetPath) {
+        res.status(500).json({ error: 'Erro interno ao salvar arquivo de áudio.' });
+        return;
+      }
+
+      try {
+        ensureRadioUploadsDir();
+        const tmpPath = `${targetPath}.tmp`;
+        fs.writeFileSync(tmpPath, buf);
+        fs.renameSync(tmpPath, targetPath);
+      } catch {
+        res.status(500).json({ error: 'Não foi possível gravar o arquivo de áudio no servidor.' });
+        return;
+      }
+
+      const room = rooms.get(session.roomId);
+      const actor = room?.players.get(session.playerId)?.name || 'Admin';
+      const title = sanitizeText(req.query.title, 80);
+      const artist = sanitizeText(req.query.artist, 80);
+      const durationMs = clampNum(req.query.durationMs, 0, 6 * 3_600_000, 0);
+      const now = Date.now();
+
+      const result = globalRadio.addUploadedTrack(
+        {
+          fileId,
+          originalFilename: filenameHint || fileId,
+          fileSizeBytes: buf.length,
+          title: title || undefined,
+          artist: artist || undefined,
+          durationMs,
+        },
+        now,
+        actor
+      );
+
+      if (!result.ok) {
+        deleteUnreferencedUploadedFile(fileId);
+        res.status(400).json({ error: result.error || 'Não foi possível adicionar a música.' });
+        return;
+      }
+
+      persistGlobalRadioState();
+      const snapshot = globalRadio.getSnapshot(Date.now());
+      broadcastGlobalRadioState(Date.now());
+      res.json({ ok: true, track: result.track, radio: snapshot });
+    }
+  );
+
+  // Admin-only music link validator / metadata resolver (zero SSRF to arbitrary hosts)
+  app.get('/api/admin/radio/resolve-link', async (req, res) => {
     const session = findVerifiedAdminSession(req.headers.authorization);
     if (!session) {
-      res.status(403).json({ error: 'Apenas o administrador pode adicionar músicas por link.' });
+      res.status(403).json({ error: 'Apenas o administrador pode validar links de música.' });
       return;
     }
     const now = Date.now();
-    if (now - session.lastMusicReqAt < 300) {
+    if (now - session.lastMusicReqAt < 250) {
       res.status(429).json({ error: 'Aguarde um instante.' });
       return;
     }
     session.lastMusicReqAt = now;
 
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim().slice(0, 400) : '';
-    const sp = parseAllowedSpotifyLink(rawUrl);
-    if (sp) {
-      const labelMap: Record<SpotifyEmbedType, string> = {
-        track: 'Música do Spotify',
-        playlist: 'Playlist do Spotify',
-        album: 'Álbum do Spotify',
-        artist: 'Artista do Spotify',
-      };
-      let title = labelMap[sp.embedType];
-      const subtitle = `Spotify · ${labelMap[sp.embedType]}`;
-      try {
-        const canonical = `https://open.spotify.com/${sp.embedType}/${sp.spotifyId}`;
-        const oembed = new URL('https://open.spotify.com/oembed');
-        oembed.searchParams.set('url', canonical);
-        const r = await fetch(oembed.toString(), { signal: AbortSignal.timeout(4000) });
-        if (r.ok) {
-          const j = (await r.json()) as { title?: unknown };
-          const cleanTitle = sanitizeText(j.title, 72);
-          if (cleanTitle) title = cleanTitle;
-        }
-      } catch {
-        // Keep fallback label
-      }
-      res.json({
-        source: 'spotify',
-        embedType: sp.embedType,
-        mediaId: sp.spotifyId,
-        title,
-        subtitle,
-      });
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim().slice(0, 1000) : '';
+    const classified = classifySubmittedMusicLink(rawUrl);
+    if (!classified.ok) {
+      res.status(400).json({ error: classified.error });
       return;
     }
 
-    const yt = parseAllowedYouTubeLink(rawUrl);
-    if (yt) {
+    if (classified.source === 'youtube') {
       let title = 'Vídeo do YouTube';
-      let subtitle = 'YouTube · Tocando na escola';
+      let artist = 'YouTube';
       try {
-        const canonical = `https://www.youtube.com/watch?v=${yt.videoId}`;
-        const oembed = new URL('https://www.youtube.com/oembed');
-        oembed.searchParams.set('url', canonical);
-        oembed.searchParams.set('format', 'json');
-        const r = await fetch(oembed.toString(), { signal: AbortSignal.timeout(4000) });
+        const oe = new URL('https://www.youtube.com/oembed');
+        oe.searchParams.set('url', classified.externalUrl);
+        oe.searchParams.set('format', 'json');
+        const r = await fetch(oe.toString(), { signal: AbortSignal.timeout(4500) });
         if (r.ok) {
           const j = (await r.json()) as { title?: unknown; author_name?: unknown };
-          const cleanTitle = sanitizeText(j.title, 72);
-          const cleanAuthor = sanitizeText(j.author_name, 50);
-          if (cleanTitle) title = cleanTitle;
-          if (cleanAuthor) subtitle = `${cleanAuthor} · YouTube`;
+          const t = sanitizeText(j.title, 80);
+          const a = sanitizeText(j.author_name, 80);
+          if (t) title = t;
+          if (a) artist = a;
         }
       } catch {
-        // Keep fallback label
+        // Keep safe fallback title
       }
       res.json({
+        ok: true,
         source: 'youtube',
-        mediaId: yt.videoId,
+        youtubeId: classified.youtubeId,
+        externalUrl: classified.externalUrl,
         title,
-        subtitle,
-        artworkUrl: `https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`,
+        artist,
       });
       return;
     }
 
-    res.status(400).json({
-      error: 'Link não suportado. Cole um link válido do Spotify ou do YouTube.',
+    // Direct HTTPS audio URL: validated strictly without issuing server-side fetches (no SSRF)
+    res.json({
+      ok: true,
+      source: 'link',
+      audioUrl: classified.audioUrl,
+      externalUrl: classified.externalUrl,
+      title: deriveTitleFromUrl(classified.audioUrl),
+      artist: 'Link de áudio',
     });
   });
 
@@ -657,6 +829,7 @@ async function startServer() {
         footballScores: room.footballScores,
         exhibitionLikes: room.exhibitionLikes,
         exhibitionImages: room.exhibitionImages,
+        radio: room.radio.getSnapshot(Date.now()),
       })
     );
 
@@ -1448,6 +1621,8 @@ async function startServer() {
           const rawUrl = typeof msg.dataUrl === 'string' ? msg.dataUrl.trim() : '';
           if (rawUrl === '') {
             delete room.exhibitionImages[projectId];
+          } else if (rawUrl === '__cleared__') {
+            room.exhibitionImages[projectId] = '__cleared__';
           } else {
             const validImg =
               /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(rawUrl) &&
@@ -1461,6 +1636,156 @@ async function startServer() {
             dataUrl: room.exhibitionImages[projectId] || '',
             exhibitionImages: room.exhibitionImages,
           });
+          break;
+        }
+
+        case 'radio:request_sync': {
+          ws.send(
+            JSON.stringify({
+              type: 'radio:state',
+              radio: globalRadio.getSnapshot(Date.now()),
+            })
+          );
+          break;
+        }
+
+        case 'radio:track_ended': {
+          const trackId = sanitizeText(msg.trackId, 48);
+          const now = Date.now();
+          if (globalRadio.handleTrackEnded(trackId, now)) {
+            persistGlobalRadioState();
+            broadcastGlobalRadioState(now);
+          }
+          break;
+        }
+
+        case 'radio:report_duration': {
+          const trackId = sanitizeText(msg.trackId, 48);
+          const durationMs = clampNum(msg.durationMs, 0, 6 * 3_600_000, 0);
+          if (globalRadio.recordDetectedDuration(trackId, durationMs)) {
+            persistGlobalRadioState();
+            broadcastGlobalRadioState(Date.now());
+          }
+          break;
+        }
+
+        case 'radio:action': {
+          // Strict server-side authorization: regular players CANNOT control global programming
+          if (!player.isAdmin) {
+            ws.send(
+              JSON.stringify({
+                type: 'radio:denied',
+                error: 'Apenas administradores podem controlar a programação da CULTIVANDO FM.',
+              })
+            );
+            return;
+          }
+          const now = Date.now();
+          const radioAction = String(msg.action || '');
+          let actionErr: string | undefined;
+          let shouldBroadcast = false;
+
+          switch (radioAction) {
+            case 'next': {
+              const r = globalRadio.advanceToNext(now, player.name, true);
+              if (!r.ok) actionErr = r.error;
+              shouldBroadcast = true;
+              break;
+            }
+            case 'select': {
+              const trackId = sanitizeText(msg.trackId, 48);
+              const r = globalRadio.selectTrack(trackId, now, player.name);
+              if (!r.ok) actionErr = r.error;
+              else shouldBroadcast = true;
+              break;
+            }
+            case 'pause': {
+              globalRadio.pause(now, player.name);
+              shouldBroadcast = true;
+              break;
+            }
+            case 'resume': {
+              const r = globalRadio.resume(now, player.name);
+              if (!r.ok) actionErr = r.error;
+              else shouldBroadcast = true;
+              break;
+            }
+            case 'mode': {
+              const modeRaw = String(msg.mode || '');
+              if (modeRaw === 'shuffle' || modeRaw === 'sequential') {
+                globalRadio.setMode(modeRaw as RadioPlaybackMode, now, player.name);
+                shouldBroadcast = true;
+              }
+              break;
+            }
+            case 'reshuffle': {
+              globalRadio.reshuffle(now, player.name);
+              shouldBroadcast = true;
+              break;
+            }
+            case 'add_link':
+            case 'add_track': {
+              const r = globalRadio.addLinkTrack(
+                {
+                  url: String(msg.url ?? ''),
+                  title: typeof msg.title === 'string' ? msg.title : undefined,
+                  artist: typeof msg.artist === 'string' ? msg.artist : undefined,
+                  durationMs: typeof msg.durationMs === 'number' ? msg.durationMs : 0,
+                },
+                now,
+                player.name
+              );
+              if (!r.ok) actionErr = r.error;
+              else shouldBroadcast = true;
+              break;
+            }
+            case 'edit_track': {
+              const r = globalRadio.editTrack(
+                {
+                  id: sanitizeText(msg.id, 48),
+                  title: typeof msg.title === 'string' ? msg.title : undefined,
+                  artist: typeof msg.artist === 'string' ? msg.artist : undefined,
+                  url: typeof msg.url === 'string' ? msg.url : undefined,
+                  durationMs: typeof msg.durationMs === 'number' ? msg.durationMs : undefined,
+                  enabled: typeof msg.enabled === 'boolean' ? msg.enabled : undefined,
+                },
+                now,
+                player.name
+              );
+              if (!r.ok) actionErr = r.error;
+              else shouldBroadcast = true;
+              break;
+            }
+            case 'remove_track': {
+              const id = sanitizeText(msg.id, 48);
+              const r = globalRadio.removeTrack(id, now, player.name);
+              if (r.ok) {
+                deleteUnreferencedUploadedFile(r.removedFileId);
+                shouldBroadcast = true;
+              } else {
+                actionErr = 'Música não encontrada para remover.';
+              }
+              break;
+            }
+            case 'clear_all': {
+              const r = globalRadio.clearAll(now, player.name);
+              if (r.removedFileIds) {
+                for (const fid of r.removedFileIds) {
+                  deleteUnreferencedUploadedFile(fid);
+                }
+              }
+              shouldBroadcast = true;
+              break;
+            }
+          }
+
+          if (actionErr) {
+            ws.send(JSON.stringify({ type: 'radio:error', error: actionErr }));
+          }
+          if (shouldBroadcast) {
+            persistGlobalRadioState();
+            broadcastGlobalRadioState(Date.now());
+          }
           break;
         }
       }
@@ -1478,6 +1803,15 @@ async function startServer() {
     });
   });
 
+  // Authoritative 1-second tick for synchronized CULTIVANDO FM track auto-advance
+  setInterval(() => {
+    const now = Date.now();
+    if (globalRadio.tick(now)) {
+      persistGlobalRadioState();
+      broadcastGlobalRadioState(now);
+    }
+  }, 1000);
+
   setInterval(() => {
     const now = Date.now();
     for (const [id, room] of rooms.entries()) {
@@ -1490,6 +1824,10 @@ async function startServer() {
       }
     }
   }, 30000);
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Rota de API não encontrada.' });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

@@ -87,8 +87,9 @@ function sanitizeLikes(raw: Record<string, number>): Record<string, number> {
   const base: Record<string, number> = {
     'proj-pneus': 0,
     'proj-compostagem': 0,
+    'proj-sala1-3': 0,
+    'proj-sala1-4': 0,
     'proj-irrigacao': 0,
-    'proj-sombrite': 0,
   };
   Object.entries(raw || {}).slice(0, 10).forEach(([k, v]) => {
     if (/^[a-zA-Z0-9_-]{1,36}$/.test(k)) {
@@ -483,5 +484,5 @@ export function mergePodiumRankings(
   });
   return Array.from(map.values())
     .sort((a, b) => b.score - a.score || b.goals - a.goals)
-    .slice(0, 20);
+    .slice(0, 100);
 }

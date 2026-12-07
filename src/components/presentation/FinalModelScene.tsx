@@ -10,6 +10,8 @@ interface FinalModelSceneProps {
   elapsedMs: number;
   paused: boolean;
   reducedMotion: boolean;
+  hideCta?: boolean;
+  ctaLabel?: string;
   onEnterGame: () => void;
   onButtonClick: () => void;
 }
@@ -21,12 +23,14 @@ interface FinalModelSceneProps {
  * - 6.8s+: Dramatic center statement once the entire maquette is framed:
  *          "TUDO..." -> "COMEÇA..." -> "AQUI." (special highlight)
  *          + complementary line + "NOSSA ESCOLA. NOSSO TRABALHO. NOSSA HISTÓRIA."
- *          + glowing pulsing "ENTRAR NO MUNDO 3D" button.
+ *          + glowing pulsing "ENTRAR NO MUNDO 3D" button (hidden during TV loop mode).
  */
 export function FinalModelScene({
   elapsedMs,
   paused,
   reducedMotion,
+  hideCta = false,
+  ctaLabel,
   onEnterGame,
   onButtonClick,
 }: FinalModelSceneProps) {
@@ -40,12 +44,12 @@ export function FinalModelScene({
     }
   }
 
-  const showWord1 = reducedMotion || elapsedMs >= 6400;
-  const showWord2 = reducedMotion || elapsedMs >= 7500;
-  const showWord3 = reducedMotion || elapsedMs >= 8650;
-  const showComp = reducedMotion || elapsedMs >= 9750;
-  const showMantra = reducedMotion || elapsedMs >= 10850;
-  const showCta = reducedMotion || elapsedMs >= 11500;
+  const showWord1 = reducedMotion || elapsedMs >= 5000;
+  const showWord2 = reducedMotion || elapsedMs >= 5950;
+  const showWord3 = reducedMotion || elapsedMs >= 6900;
+  const showComp = reducedMotion || elapsedMs >= 7800;
+  const showMantra = reducedMotion || elapsedMs >= 8650;
+  const showCta = !hideCta && (reducedMotion || elapsedMs >= 9150);
 
   return (
     <div className="fixed inset-0 z-15 pointer-events-none flex flex-col justify-between">
@@ -81,7 +85,7 @@ export function FinalModelScene({
           )}
         </div>
 
-        {showWord1 && (
+        {showWord1 && !hideCta && (
           <button
             type="button"
             onClick={() => {
@@ -190,6 +194,7 @@ export function FinalModelScene({
                 <EnterGameButton
                   onClick={onEnterGame}
                   reducedMotion={reducedMotion}
+                  label={ctaLabel}
                 />
               </div>
             )}
@@ -197,11 +202,12 @@ export function FinalModelScene({
         )}
 
         {/* Quick floating Enter button even if user hides text to admire full maquette */}
-        {admireOnly && (
+        {admireOnly && !hideCta && (
           <div className="mt-auto">
             <EnterGameButton
               onClick={onEnterGame}
               reducedMotion={reducedMotion}
+              label={ctaLabel}
             />
           </div>
         )}
