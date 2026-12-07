@@ -155,7 +155,36 @@ interface AdminSessionRecord {
 const adminSessions = new Map<string, AdminSessionRecord>();
 
 // ---- Persistent CULTIVANDO FM Audio File Storage & Magic-Byte Validation ----
-const RADIO_UPLOADS_DIR = path.resolve(__dirname, '.radio-uploads');
+function resolveRadioStorageConfig(): {
+  dir: string;
+  mode: 'persistent' | 'local' | 'ephemeral';
+} {
+  const customDir = typeof process.env.RADIO_DATA_DIR === 'string' ? process.env.RADIO_DATA_DIR.trim() : '';
+  if (customDir) {
+    return { dir: path.resolve(customDir), mode: 'persistent' };
+  }
+  const isRender = process.env.RENDER === 'true' || Boolean(process.env.RENDER_SERVICE_ID);
+  const isCloudContainer = isRender || Boolean(process.env.K_SERVICE);
+  // Auto-detect Render Persistent Disk standard mount path (/var/data) when writable
+  if (isRender) {
+    try {
+      if (fs.existsSync('/var/data') && fs.statSync('/var/data').isDirectory()) {
+        fs.accessSync('/var/data', fs.constants.W_OK);
+        return { dir: path.resolve('/var/data', 'cultivando-fm'), mode: 'persistent' };
+      }
+    } catch {
+      // Fall back cleanly if /var/data is not writable
+    }
+  }
+  return {
+    dir: path.resolve(__dirname, '.radio-uploads'),
+    mode: isCloudContainer ? 'ephemeral' : 'local',
+  };
+}
+
+const radioStorageConfig = resolveRadioStorageConfig();
+const RADIO_UPLOADS_DIR = radioStorageConfig.dir;
+const RADIO_STORAGE_MODE = radioStorageConfig.mode;
 const RADIO_CATALOG_FILE = path.join(RADIO_UPLOADS_DIR, 'catalog.json');
 
 const AUDIO_MIME_BY_EXT: Record<AllowedAudioExtension, string> = {
@@ -287,8 +316,29 @@ function loadPersistedRadioState(): PersistedRadioState | null {
   }
 }
 
+function cleanupOrphanRadioTempFiles(): void {
+  try {
+    if (!fs.existsSync(RADIO_UPLOADS_DIR)) return;
+    for (const entry of fs.readdirSync(RADIO_UPLOADS_DIR)) {
+      if (entry.endsWith('.tmp')) {
+        const candidate = path.resolve(RADIO_UPLOADS_DIR, entry);
+        if (candidate.startsWith(RADIO_UPLOADS_DIR + path.sep)) {
+          try {
+            fs.unlinkSync(candidate);
+          } catch {
+            // Ignore temp file cleanup error
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore directory read error
+  }
+}
+
 const globalRadio = new RadioStationEngine();
 (() => {
+  cleanupOrphanRadioTempFiles();
   const persisted = loadPersistedRadioState();
   if (persisted) {
     globalRadio.loadPersistedState(persisted, Date.now(), (fileId) => {
@@ -297,6 +347,13 @@ const globalRadio = new RadioStationEngine();
     });
   }
 })();
+
+function getGlobalRadioSnapshot(now: number = Date.now()) {
+  return {
+    ...globalRadio.getSnapshot(now),
+    storageMode: RADIO_STORAGE_MODE,
+  };
+}
 
 function persistGlobalRadioState(): void {
   try {
@@ -324,7 +381,7 @@ function deleteUnreferencedUploadedFile(fileId: string | undefined): void {
 function broadcastGlobalRadioState(now: number = Date.now()): void {
   const payload = {
     type: 'radio:state',
-    radio: globalRadio.getSnapshot(now),
+    radio: getGlobalRadioSnapshot(now),
   };
   for (const room of rooms.values()) {
     broadcast(room, payload);
@@ -474,11 +531,13 @@ async function startServer() {
 
   // ---- CULTIVANDO FM Direct Audio File Upload, Range Streaming & Link Validation ----
   app.get('/api/radio/state', (_req, res) => {
-    res.json(globalRadio.getSnapshot(Date.now()));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getGlobalRadioSnapshot(Date.now()));
   });
 
   app.get('/api/room/:roomId/radio', (_req, res) => {
-    res.json(globalRadio.getSnapshot(Date.now()));
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getGlobalRadioSnapshot(Date.now()));
   });
 
   // Stream uploaded audio file with HTTP Range (206 Partial Content) support for synchronized playback
@@ -656,8 +715,9 @@ async function startServer() {
       }
 
       persistGlobalRadioState();
-      const snapshot = globalRadio.getSnapshot(Date.now());
-      broadcastGlobalRadioState(Date.now());
+      const snapNow = Date.now();
+      const snapshot = getGlobalRadioSnapshot(snapNow);
+      broadcastGlobalRadioState(snapNow);
       res.json({ ok: true, track: result.track, radio: snapshot });
     }
   );
@@ -829,7 +889,7 @@ async function startServer() {
         footballScores: room.footballScores,
         exhibitionLikes: room.exhibitionLikes,
         exhibitionImages: room.exhibitionImages,
-        radio: room.radio.getSnapshot(Date.now()),
+        radio: getGlobalRadioSnapshot(Date.now()),
       })
     );
 
@@ -1643,7 +1703,7 @@ async function startServer() {
           ws.send(
             JSON.stringify({
               type: 'radio:state',
-              radio: globalRadio.getSnapshot(Date.now()),
+              radio: getGlobalRadioSnapshot(Date.now()),
             })
           );
           break;
@@ -1838,10 +1898,20 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        maxAge: '7d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build not found');
@@ -1849,8 +1919,22 @@ async function startServer() {
     });
   }
 
+  let shuttingDown = false;
+  const handleGracefulShutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    persistGlobalRadioState();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2500).unref();
+  };
+  process.once('SIGTERM', handleGracefulShutdown);
+  process.once('SIGINT', handleGracefulShutdown);
+
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Horta Escolar 3D server running on http://0.0.0.0:${PORT}`);
+    const trackCount = globalRadio.getSnapshot(Date.now()).catalog.length;
+    console.log(
+      `Horta Escolar 3D server running on http://0.0.0.0:${PORT} (radio storage: ${RADIO_STORAGE_MODE}, tracks: ${trackCount})`
+    );
   });
 }
 

@@ -19,14 +19,12 @@ import {
   MonitorPlay,
   Paintbrush,
   Palette,
-  Radio,
   Recycle,
   Send,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Sprout,
-  Square,
   Trophy,
   UserRoundPlus,
   Users,
@@ -48,7 +46,6 @@ import {
   QUICK_GESTURES,
   QualityMode,
   RoleMode,
-  RoomMusicState,
 } from '../scene/data';
 import { EngineHudState } from '../scene/HortaEngine';
 import { CameraSettings } from '../scene/cameraSettings';
@@ -93,9 +90,6 @@ interface ActivitiesDrawerProps {
   onSendPose: (pose: AvatarPose, bubble: string) => void;
   rainOn: boolean;
   onToggleRain: () => void;
-  activeRoomMusic?: RoomMusicState | null;
-  onStopRoomMusic?: () => void;
-  onExpandRoomMusic?: () => void;
   onOpenAdminMusic?: () => void;
   onOpenParentsShowcase?: () => void;
   onEndSession?: () => void;
@@ -156,9 +150,6 @@ export function ActivitiesDrawer({
   onSendPose,
   rainOn,
   onToggleRain,
-  activeRoomMusic,
-  onStopRoomMusic,
-  onExpandRoomMusic,
   onOpenAdminMusic,
   onOpenParentsShowcase,
   onEndSession,
@@ -1110,42 +1101,6 @@ export function ActivitiesDrawer({
               onToggleLabels={onToggleLabels}
               compact
             />
-
-            {/* Status opcional de música por link enviada pelo Administrador (DJ da sala) */}
-            {activeRoomMusic && (
-              <div className="rounded-xl bg-[#0d1f16] border border-[#86efac]/35 p-3 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-[10px] uppercase tracking-wider text-[#86efac] font-bold flex items-center gap-1">
-                    <Radio className="w-3 h-3" />
-                    Link da sala ({activeRoomMusic.setBy})
-                  </span>
-                  <span className="text-xs font-bold truncate block text-[#f5efe2]">
-                    {activeRoomMusic.title}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {onExpandRoomMusic && (
-                    <button
-                      type="button"
-                      onClick={onExpandRoomMusic}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#2d6a4f] text-[#f5efe2] text-[11px] font-bold cursor-pointer hover:bg-[#388060]"
-                    >
-                      Mostrar
-                    </button>
-                  )}
-                  {onStopRoomMusic && (
-                    <button
-                      type="button"
-                      onClick={onStopRoomMusic}
-                      aria-label="Parar música da sala"
-                      className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-red-500/25 text-[#f5efe2] text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
-                    >
-                      <Square className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
 
             {/* Atalho exclusivo de administrador para abrir o Telão de Apresentação dos Pais */}
             {hud.isAdmin && onOpenParentsShowcase && (

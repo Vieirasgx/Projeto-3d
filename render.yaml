@@ -15,3 +15,11 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      # Para persistir músicas enviadas na rádio após reinicializações e novos deploys no Render,
+      # altere plan para `starter`, descomente o bloco `disk` abaixo e defina RADIO_DATA_DIR:
+      # - key: RADIO_DATA_DIR
+      #   value: /var/data/cultivando-fm
+    # disk:
+    #   name: cultivando-fm-data
+    #   mountPath: /var/data
+    #   sizeGB: 2

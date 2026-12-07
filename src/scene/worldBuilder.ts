@@ -2184,275 +2184,6 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     'Alface · Couve · Cebolinha · Tomate · Ervas'
   );
 
-  // Rádio físico 3D puramente decorativo CULTIVANDO FM ao lado da entrada da Horta
-  {
-    const radioStand = new THREE.Group();
-    radioStand.name = 'cultivando_fm_decorative_radio';
-    radioStand.position.set(3.2, 0, 1.45);
-    radioStand.rotation.y = 0.22;
-
-    const woodLightMat = new THREE.MeshStandardMaterial({
-      color: 0x8b5a2b,
-      roughness: 0.78,
-      metalness: 0.05,
-    });
-    const walnutMat = new THREE.MeshStandardMaterial({
-      color: 0x4f2d18,
-      roughness: 0.56,
-      metalness: 0.08,
-    });
-    const darkMetalMat = new THREE.MeshStandardMaterial({
-      color: 0x1b2220,
-      roughness: 0.45,
-      metalness: 0.65,
-    });
-    const grilleMat = new THREE.MeshStandardMaterial({
-      color: 0x26312d,
-      roughness: 0.72,
-      metalness: 0.35,
-    });
-    const brassMat = new THREE.MeshStandardMaterial({
-      color: 0xd9b25f,
-      roughness: 0.32,
-      metalness: 0.82,
-    });
-    const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xd8dee4,
-      roughness: 0.22,
-      metalness: 0.9,
-    });
-
-    // Mesa/suporte rústico de madeira (4 pés + prateleira inferior + tampo)
-    const legGeo = new THREE.BoxGeometry(0.065, 0.70, 0.065);
-    (
-      [
-        [-0.37, 0.35, -0.19],
-        [0.37, 0.35, -0.19],
-        [-0.37, 0.35, 0.19],
-        [0.37, 0.35, 0.19],
-      ] as [number, number, number][]
-    ).forEach(([lx, ly, lz]) => {
-      const leg = new THREE.Mesh(legGeo, woodLightMat);
-      leg.position.set(lx, ly, lz);
-      leg.castShadow = true;
-      leg.receiveShadow = true;
-      radioStand.add(leg);
-    });
-
-    const lowerShelf = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.035, 0.40), woodLightMat);
-    lowerShelf.position.set(0, 0.24, 0);
-    lowerShelf.castShadow = true;
-    lowerShelf.receiveShadow = true;
-    radioStand.add(lowerShelf);
-
-    const tableTop = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.055, 0.52), woodLightMat);
-    tableTop.position.set(0, 0.725, 0);
-    tableTop.castShadow = true;
-    tableTop.receiveShadow = true;
-    radioStand.add(tableTop);
-
-    // Pés emborrachados do aparelho de rádio
-    const footGeo = new THREE.CylinderGeometry(0.03, 0.032, 0.024, 12);
-    (
-      [
-        [-0.29, 0.764, -0.11],
-        [0.29, 0.764, -0.11],
-        [-0.29, 0.764, 0.11],
-        [0.29, 0.764, 0.11],
-      ] as [number, number, number][]
-    ).forEach(([fx, fy, fz]) => {
-      const foot = new THREE.Mesh(footGeo, darkMetalMat);
-      foot.position.set(fx, fy, fz);
-      radioStand.add(foot);
-    });
-
-    // Gabinete principal em nogueira (vintage-moderno)
-    const radioY = 0.965;
-    const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.38, 0.30), walnutMat);
-    cabinet.position.set(0, radioY, 0);
-    cabinet.castShadow = true;
-    cabinet.receiveShadow = true;
-    radioStand.add(cabinet);
-
-    // Moldura frontal metálica com acabamento dourado sutil
-    const frontRim = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.34, 0.018), brassMat);
-    frontRim.position.set(0, radioY, 0.146);
-    radioStand.add(frontRim);
-
-    const frontFace = new THREE.Mesh(new THREE.BoxGeometry(0.675, 0.315, 0.014), darkMetalMat);
-    frontFace.position.set(0, radioY, 0.153);
-    radioStand.add(frontFace);
-
-    // Duas grades de alto-falante (esquerda e direita)
-    [-0.205, 0.205].forEach((sx) => {
-      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.098, 0.014, 24), brassMat);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.set(sx, radioY - 0.035, 0.158);
-      radioStand.add(ring);
-
-      const speaker = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.088, 0.016, 24), grilleMat);
-      speaker.rotation.x = Math.PI / 2;
-      speaker.position.set(sx, radioY - 0.035, 0.16);
-      radioStand.add(speaker);
-
-      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 0.012, 16), darkMetalMat);
-      cap.rotation.x = Math.PI / 2;
-      cap.position.set(sx, radioY - 0.035, 0.165);
-      radioStand.add(cap);
-
-      for (let slat = -2; slat <= 2; slat++) {
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.008, 0.006), brassMat);
-        bar.position.set(sx, radioY - 0.035 + slat * 0.026, 0.168);
-        radioStand.add(bar);
-      }
-    });
-
-    // Mostrador luminoso FM (canvas nítido)
-    const dialCv = document.createElement('canvas');
-    dialCv.width = 512;
-    dialCv.height = 128;
-    const dctx = dialCv.getContext('2d');
-    if (dctx) {
-      const grad = dctx.createLinearGradient(0, 0, 512, 128);
-      grad.addColorStop(0, '#18241d');
-      grad.addColorStop(1, '#0d1712');
-      dctx.fillStyle = grad;
-      dctx.fillRect(0, 0, 512, 128);
-
-      dctx.strokeStyle = '#d9b25f';
-      dctx.lineWidth = 4;
-      dctx.strokeRect(4, 4, 504, 120);
-
-      // Faixa de sintonia iluminada em âmbar
-      dctx.fillStyle = '#fef3c7';
-      dctx.font = 'bold 26px system-ui, sans-serif';
-      dctx.textAlign = 'center';
-      dctx.fillText('CULTIVANDO FM · 101.7', 256, 44);
-
-      dctx.strokeStyle = 'rgba(253, 230, 138, 0.72)';
-      dctx.lineWidth = 2;
-      dctx.beginPath();
-      dctx.moveTo(42, 74);
-      dctx.lineTo(470, 74);
-      dctx.stroke();
-
-      for (let i = 0; i <= 20; i++) {
-        const tx = 42 + i * ((470 - 42) / 20);
-        const tall = i % 5 === 0 ? 16 : 9;
-        dctx.beginPath();
-        dctx.moveTo(tx, 74 - tall / 2);
-        dctx.lineTo(tx, 74 + tall / 2);
-        dctx.stroke();
-      }
-
-      // Ponteiro vermelho/esmeralda na estação
-      dctx.fillStyle = '#4ade80';
-      dctx.fillRect(284, 54, 6, 40);
-
-      dctx.fillStyle = '#fde68a';
-      dctx.font = '600 18px monospace';
-      dctx.textAlign = 'left';
-      dctx.fillText('88', 38, 108);
-      dctx.textAlign = 'center';
-      dctx.fillText('94', 148, 108);
-      dctx.fillText('100', 256, 108);
-      dctx.fillText('104', 364, 108);
-      dctx.textAlign = 'right';
-      dctx.fillText('108 MHz', 474, 108);
-    }
-    const dialTex = new THREE.CanvasTexture(dialCv);
-    dialTex.colorSpace = THREE.SRGBColorSpace;
-    const dialMat = new THREE.MeshStandardMaterial({
-      map: dialTex,
-      emissive: new THREE.Color(0x3a2f16),
-      emissiveMap: dialTex,
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
-      metalness: 0.1,
-    });
-    const dialMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.088), dialMat);
-    dialMesh.position.set(0, radioY + 0.095, 0.162);
-    radioStand.add(dialMesh);
-
-    // LED verde discreto de energia
-    const ledMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.011, 10, 10),
-      new THREE.MeshBasicMaterial({ color: 0x4ade80 })
-    );
-    ledMesh.position.set(0.265, radioY + 0.095, 0.163);
-    radioStand.add(ledMesh);
-
-    // Dois botões giratórios centrais (Sintonia e Volume)
-    [-0.048, 0.048].forEach((kx) => {
-      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.031, 0.032, 18), brassMat);
-      knob.rotation.x = Math.PI / 2;
-      knob.position.set(kx, radioY - 0.065, 0.172);
-      radioStand.add(knob);
-    });
-
-    // Alça superior estilo retrô
-    [-0.22, 0.22].forEach((hx) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.07, 0.035), chromeMat);
-      post.position.set(hx, radioY + 0.22, 0);
-      radioStand.add(post);
-    });
-    const handleBar = new THREE.Mesh(new THREE.BoxGeometry(0.47, 0.024, 0.035), darkMetalMat);
-    handleBar.position.set(0, radioY + 0.255, 0);
-    radioStand.add(handleBar);
-
-    // Antena telescópica inclinada
-    const antBase = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.02, 0.03, 12), chromeMat);
-    antBase.position.set(0.28, radioY + 0.20, -0.09);
-    radioStand.add(antBase);
-
-    const antGroup = new THREE.Group();
-    antGroup.position.set(0.28, radioY + 0.21, -0.09);
-    antGroup.rotation.z = -0.26;
-    antGroup.rotation.x = -0.08;
-    const antRod = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.009, 0.62, 10), chromeMat);
-    antRod.position.y = 0.31;
-    antGroup.add(antRod);
-    const antTip = new THREE.Mesh(new THREE.SphereGeometry(0.013, 10, 10), chromeMat);
-    antTip.position.y = 0.625;
-    antGroup.add(antTip);
-    radioStand.add(antGroup);
-
-    // Plaquinha decorativa frontal na mesa ("CULTIVANDO FM · Rádio da Horta")
-    const plaqueCv = document.createElement('canvas');
-    plaqueCv.width = 512;
-    plaqueCv.height = 128;
-    const pctx = plaqueCv.getContext('2d');
-    if (pctx) {
-      pctx.fillStyle = '#0f2419';
-      pctx.fillRect(0, 0, 512, 128);
-      pctx.strokeStyle = '#d9b25f';
-      pctx.lineWidth = 6;
-      pctx.strokeRect(6, 6, 500, 116);
-      pctx.fillStyle = '#f5efe2';
-      pctx.font = 'bold 40px system-ui, sans-serif';
-      pctx.textAlign = 'center';
-      pctx.fillText('CULTIVANDO FM', 256, 64);
-      pctx.fillStyle = '#86efac';
-      pctx.font = '600 22px system-ui, sans-serif';
-      pctx.fillText('Rádio Oficial da Horta', 256, 102);
-    }
-    const plaqueTex = new THREE.CanvasTexture(plaqueCv);
-    plaqueTex.colorSpace = THREE.SRGBColorSpace;
-    const plaqueBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.02), brassMat);
-    plaqueBack.position.set(0, 0.56, 0.235);
-    radioStand.add(plaqueBack);
-    const plaqueFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.59, 0.138),
-      new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.45, metalness: 0.1 })
-    );
-    plaqueFront.position.set(0, 0.56, 0.247);
-    radioStand.add(plaqueFront);
-
-    S.add(radioStand);
-    // Colisão compacta apenas para o suporte (objeto puramente decorativo)
-    COL.push({ x0: 2.68, x1: 3.72, z0: 1.12, z1: 1.78, y0: 0, y1: 1.3 });
-  }
-
   // Plaquinha discreta da Composteira e dos espaços educativos
   postSign('Composteira', 12.8, 5.0, 0, 1.05, 0.34, 0.68, 'Adubo orgânico');
   postSign('Horta de Pneus', -19.2, -12.3, Math.PI, 1.25, 0.38, 0.68, 'Toque para adotar');
@@ -3387,7 +3118,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
   updateRankingBoard([], 0);
 
   // Galeria de Homenagem aos Professores — "NOSSA HOMENAGEM A QUEM NOS ENSINOU"
-  // Estrutura preparada ao lado do Pódio e do Ranking (sem avatares ou nomes fictícios até o envio das fotos reais).
+  // 4 molduras 3:4 preenchidas com as fotografias reais dos educadores homenageados.
   let teacherGalleryHit!: THREE.Mesh;
   const teacherWaveTargets: Array<{ armPivot: THREE.Object3D; phase: number }> = [];
   {
@@ -3416,40 +3147,48 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     const leafMatA = new THREE.MeshStandardMaterial({ color: 0x2f7035, roughness: 0.82 });
     const leafMatB = new THREE.MeshStandardMaterial({ color: 0x4b9446, roughness: 0.8 });
 
-    // Piso acolhedor nivelado ao solo (sem z-fighting)
-    const deckBorder = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.06, 2.7), deckStoneMat);
+    // Piso acolhedor nivelado ao solo (encostado ao muro leste sem atravessar)
+    const deckBorder = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.06, 2.5), deckStoneMat);
     deckBorder.position.set(0, 0.03, 0);
     deckBorder.receiveShadow = true;
     tgGroup.add(deckBorder);
 
-    const deckInner = new THREE.Mesh(new THREE.BoxGeometry(10.16, 0.04, 2.34), deckFloorMat);
-    deckInner.position.set(0, 0.055, 0.06);
+    const deckInner = new THREE.Mesh(new THREE.BoxGeometry(10.16, 0.04, 2.22), deckFloorMat);
+    deckInner.position.set(0, 0.055, 0.05);
     deckInner.receiveShadow = true;
     tgGroup.add(deckInner);
 
-    // Painel arquitetônico de fundo encostado ao muro leste
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.1, 3.25, 0.16), wallPanelMat);
-    backWall.position.set(0, 1.68, -1.16);
+    // Painel arquitetônico de fundo encostado ao muro leste (sem atravessar x = 18.85)
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.1, 3.33, 0.16), wallPanelMat);
+    backWall.position.set(0, 1.735, -1.16);
     backWall.castShadow = true;
     backWall.receiveShadow = true;
     tgGroup.add(backWall);
 
-    // Pilastras de madeira dividindo o espaço com harmonia
-    [-4.95, -1.78, 1.78, 4.95].forEach((lx) => {
-      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.45, 0.28), woodTrimMat);
-      pil.position.set(lx, 1.78, -1.12);
+    // Pilastras externas (do piso até a base da cornija, sem atravessar a cornija nem o muro)
+    [-4.95, 4.95].forEach((lx) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.18, 3.33, 0.22), woodTrimMat);
+      pil.position.set(lx, 1.735, -1.12);
       pil.castShadow = true;
       tgGroup.add(pil);
     });
 
-    // Cornija superior com filete dourado
-    const cornice = new THREE.Mesh(new THREE.BoxGeometry(10.45, 0.16, 0.42), woodTrimMat);
+    // Pilastras divisórias internas (terminam alinhadas ao topo das molduras, abaixo do título)
+    [-1.78, 1.78].forEach((lx) => {
+      const pil = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.48, 0.18), woodTrimMat);
+      pil.position.set(lx, 1.31, -1.11);
+      pil.castShadow = true;
+      tgGroup.add(pil);
+    });
+
+    // Cornija superior com filete dourado (sem interseção com as pilastras)
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(10.45, 0.16, 0.36), woodTrimMat);
     cornice.position.set(0, 3.48, -1.06);
     cornice.castShadow = true;
     tgGroup.add(cornice);
 
-    const goldLine = new THREE.Mesh(new THREE.BoxGeometry(10.22, 0.05, 0.12), goldTrimMat);
-    goldLine.position.set(0, 3.36, -0.96);
+    const goldLine = new THREE.Mesh(new THREE.BoxGeometry(10.22, 0.05, 0.06), goldTrimMat);
+    goldLine.position.set(0, 3.375, -0.96);
     tgGroup.add(goldLine);
 
     // Título superior: NOSSA HOMENAGEM A QUEM NOS ENSINOU
@@ -3471,16 +3210,16 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
     }
     const titleTex = new THREE.CanvasTexture(titleCv);
     titleTex.colorSpace = THREE.SRGBColorSpace;
-    titleTex.anisotropy = 4;
+    titleTex.anisotropy = Math.min(maxAnisotropy, 8);
     const titleSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(7.2, 0.62),
+      new THREE.PlaneGeometry(7.2, 0.60),
       new THREE.MeshBasicMaterial({
         map: titleTex,
         polygonOffset: true,
         polygonOffsetFactor: -2,
       })
     );
-    titleSign.position.set(0, 2.94, -1.06);
+    titleSign.position.set(0, 2.96, -1.06);
     tgGroup.add(titleSign);
 
     // Placa central de agradecimento com a mensagem oficial completa
@@ -3677,14 +3416,15 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
           ctx.fillStyle = '#102118';
           ctx.fillRect(0, 0, cw, ch);
 
-          // Cover crop ancorado ao topo (preserva sempre o rosto e sem distorção)
+          // Cover crop respeitando o enquadramento do rosto (sem distorção)
           const iw = img.naturalWidth || cw;
           const ih = img.naturalHeight || ch;
           const scale = Math.max(cw / iw, ch / ih);
           const sw = cw / scale;
           const sh = ch / scale;
           const sxCrop = Math.max(0, (iw - sw) / 2);
-          const syCrop = Math.max(0, (ih - sh) * 0.12);
+          const cropY = Math.max(0, Math.min(1, teacher.photoCropY ?? 0.12));
+          const syCrop = Math.max(0, (ih - sh) * cropY);
           ctx.drawImage(img, sxCrop, syCrop, sw, sh, 0, 0, cw, ch);
 
           // Filete interno suave de acabamento
@@ -3694,18 +3434,27 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
 
           const tex = new THREE.CanvasTexture(cv);
           tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
+          tex.anisotropy = Math.min(maxAnisotropy, 8);
           tex.needsUpdate = true;
           const oldMap = photoMat.map;
           photoMat.map = tex;
           photoMat.needsUpdate = true;
           oldMap?.dispose();
         };
+        let retried = false;
+        img.onerror = () => {
+          if (!retried) {
+            retried = true;
+            window.setTimeout(() => {
+              img.src = `${teacher.photoUrl}?r=1`;
+            }, 900);
+          }
+        };
         img.src = teacher.photoUrl;
 
-        // Plaqueta dourada com o nome da professora logo abaixo da moldura
+        // Plaqueta dourada com o nome do(a) professor(a) apoiada rente ao painel
         const plateBack = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.24, 0.04), goldTrimMat);
-        plateBack.position.set(sx, 1.10, -1.04);
+        plateBack.position.set(sx, 1.10, -1.06);
         tgGroup.add(plateBack);
 
         const plateFace = new THREE.Mesh(
@@ -3716,7 +3465,7 @@ export function buildWorld(maxAnisotropy = 4, shadowMapSize = 1024): WorldRefs {
             polygonOffsetFactor: -2,
           })
         );
-        plateFace.position.set(sx, 1.10, -1.015);
+        plateFace.position.set(sx, 1.10, -1.035);
         tgGroup.add(plateFace);
       }
 

@@ -420,7 +420,23 @@ export function RadioAdminTab({
         <p className="text-[10.5px] text-[#94a3b8]">
           Visitantes e alunos ouvem a rádio automaticamente ao entrar e possuem apenas o botão
           individual de silenciar no topo da tela.
+          {radio.storageMode === 'persistent' && (
+            <span className="text-[#86efac] font-semibold"> · Disco persistente ativo.</span>
+          )}
         </p>
+
+        {radio.storageMode === 'ephemeral' && (
+          <div className="rounded-xl bg-[#422006]/65 border border-[#f59e0b]/45 px-3 py-2 text-[11px] text-[#fef3c7] leading-snug">
+            <strong className="font-bold text-[#fde68a]">Armazenamento temporário no Render:</strong>{' '}
+            músicas enviadas podem ser apagadas após reinicializações ou novos deploys. Para manter
+            os arquivos salvos permanentemente, ative um Persistent Disk no Render (
+            <span className="font-[var(--font-mono)] text-[10px]">/var/data</span>) com{' '}
+            <span className="font-[var(--font-mono)] text-[10px]">
+              RADIO_DATA_DIR=/var/data/cultivando-fm
+            </span>
+            .
+          </div>
+        )}
       </section>
 
       {/* Upload audio file from device */}

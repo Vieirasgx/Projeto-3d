@@ -1993,7 +1993,7 @@ export default function App() {
       .then((snap) => {
         if (!active || !snap || !Array.isArray(snap.catalog)) return;
         setMpSnapshot((prev) => {
-          if (prev.radio.updatedAt > snap.updatedAt && prev.radio.catalog.length > 0) return prev;
+          if (prev.radio.serverNow > 0 && prev.radio.updatedAt >= snap.updatedAt) return prev;
           return { ...prev, radio: snap };
         });
       })
@@ -2027,6 +2027,44 @@ export default function App() {
   useEffect(() => {
     void radioPlayerRef.current?.sync(mpSnapshot.radio, radioMuted);
   }, [mpSnapshot.radio, radioMuted]);
+
+  // Keep YouTube embed URL stable across unrelated radio:state snapshots (prevents mid-song reloads)
+  const currentRadioTrack = mpSnapshot.radio.catalog.find(
+    (item) => item.id === mpSnapshot.radio.currentTrackId
+  );
+  const currentRadioYtId =
+    currentRadioTrack?.source === 'youtube' &&
+    currentRadioTrack.youtubeId &&
+    /^[a-zA-Z0-9_-]{11}$/.test(currentRadioTrack.youtubeId)
+      ? currentRadioTrack.youtubeId
+      : null;
+  const currentRadioTitle = currentRadioTrack?.title ?? '';
+
+  const activeYoutubeRadio = useMemo(() => {
+    if (radioMuted || !mpSnapshot.radio.isPlaying || !currentRadioYtId || !mpSnapshot.radio.currentTrackId) {
+      return null;
+    }
+    const startSec = Math.max(
+      0,
+      Math.floor(
+        computeSyncedPositionMs(mpSnapshot.radio, mpSnapshot.radio.serverNow || Date.now()) / 1000
+      )
+    );
+    return {
+      key: `yt-radio-${mpSnapshot.radio.currentTrackId}-${currentRadioYtId}-${mpSnapshot.radio.startedAt}`,
+      title: currentRadioTitle,
+      src: `https://www.youtube-nocookie.com/embed/${currentRadioYtId}?autoplay=1&rel=0&start=${startSec}`,
+    };
+    // Intentionally omit serverNow/catalog reorder updates so active playback never restarts mid-song
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    radioMuted,
+    mpSnapshot.radio.isPlaying,
+    mpSnapshot.radio.currentTrackId,
+    currentRadioYtId,
+    mpSnapshot.radio.startedAt,
+    mpSnapshot.radio.pausedPositionMs,
+  ]);
 
   const handleToggleRadioMute = () => {
     if (!radioMuted && radioPlayerStatus.status === 'needs_interaction') {
@@ -2901,35 +2939,17 @@ export default function App() {
       />
 
       {/* Optional privacy-enhanced YouTube audio iframe when the active radio track is a YouTube link */}
-      {(() => {
-        if (radioMuted || !mpSnapshot.radio.isPlaying) return null;
-        const activeTrack = mpSnapshot.radio.catalog.find(
-          (item) => item.id === mpSnapshot.radio.currentTrackId
-        );
-        if (
-          !activeTrack ||
-          activeTrack.source !== 'youtube' ||
-          !activeTrack.youtubeId ||
-          !/^[a-zA-Z0-9_-]{11}$/.test(activeTrack.youtubeId)
-        ) {
-          return null;
-        }
-        const startSec = Math.floor(
-          computeSyncedPositionMs(mpSnapshot.radio, mpSnapshot.radio.serverNow || Date.now()) / 1000
-        );
-        const src = `https://www.youtube-nocookie.com/embed/${activeTrack.youtubeId}?autoplay=1&rel=0&start=${Math.max(0, startSec)}`;
-        return (
-          <iframe
-            key={`yt-radio-${activeTrack.id}-${activeTrack.youtubeId}`}
-            title={`CULTIVANDO FM: ${activeTrack.title}`}
-            src={src}
-            allow="autoplay; encrypted-media"
-            aria-hidden="true"
-            tabIndex={-1}
-            className="fixed -left-[4000px] -top-[4000px] w-[200px] h-[200px] opacity-0 pointer-events-none"
-          />
-        );
-      })()}
+      {activeYoutubeRadio && (
+        <iframe
+          key={activeYoutubeRadio.key}
+          title={`CULTIVANDO FM: ${activeYoutubeRadio.title}`}
+          src={activeYoutubeRadio.src}
+          allow="autoplay; encrypted-media"
+          aria-hidden="true"
+          tabIndex={-1}
+          className="fixed -left-[4000px] -top-[4000px] w-[200px] h-[200px] opacity-0 pointer-events-none"
+        />
+      )}
 
       {/* Fullscreen GOL! Celebration with Flying Letters */}
       <GoalCelebrationOverlay celebration={goalCelebration} />

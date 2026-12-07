@@ -45,6 +45,8 @@ export interface RadioTrack {
   addedAt: number;
 }
 
+export type RadioStorageMode = 'persistent' | 'local' | 'ephemeral';
+
 export interface RadioStateSnapshot {
   stationName: string;
   catalog: RadioTrack[];
@@ -59,6 +61,8 @@ export interface RadioStateSnapshot {
   serverNow: number;
   updatedBy: string;
   updatedAt: number;
+  /** Indicates whether uploaded files & catalog survive container restarts/deploys (no filesystem path exposed). */
+  storageMode?: RadioStorageMode;
 }
 
 export interface PersistedRadioState {

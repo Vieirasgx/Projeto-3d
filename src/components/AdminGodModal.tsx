@@ -5,7 +5,6 @@ import {
   CloudRain,
   Compass,
   Crown,
-  Disc3,
   DoorOpen,
   Droplets,
   Eraser,
@@ -15,24 +14,18 @@ import {
   FlaskConical,
   Gauge,
   Ghost,
-  Link2,
-  Loader2,
   Lock,
   Megaphone,
   MonitorPlay,
   Moon,
-  Music,
   Paintbrush,
   PauseCircle,
-  Play,
   PlayCircle,
   Radio,
   RotateCcw,
-  Search,
   Shield,
   Sparkles,
   Sprout,
-  Square,
   Sun,
   Sunrise,
   Trash2,
@@ -50,7 +43,6 @@ import {
   AdminWorldState,
   AvatarPose,
   MultiplayerPlayer,
-  RoomMusicState,
   SkyPreset,
 } from '../scene/data';
 import { EngineHudState } from '../scene/HortaEngine';
@@ -59,8 +51,6 @@ import type { DirectRadioPlayerStatusInfo } from '../scene/directRadioPlayer';
 import { RadioAdminTab } from './RadioAdminTab';
 
 export type AdminTab = 'poderes' | 'mundo' | 'musica' | 'eventos' | 'testes' | 'turma';
-
-export type AdminMusicDraft = Omit<RoomMusicState, 'id' | 'setBy' | 'setAt'>;
 
 interface AdminGodModalProps {
   open: boolean;

@@ -721,7 +721,7 @@ export const SHOWCASE_SPACES: ShowcaseSpace[] = [
     title: 'Homenagem aos Professores',
     areaLabel: 'Muro Leste · Galeria e Reconhecimento',
     description:
-      'Espaço dedicado à homenagem especial às professoras Adriana, Manuela, Joyce e a todos os educadores que ensinaram, orientaram e acreditaram nas turmas ao longo do ano.',
+      'Espaço dedicado à homenagem especial aos nossos educadores — Adriana, Eduardo, Manuela e Joyce — com 4 retratos reais e placa de gratidão das turmas.',
     highlights: [
       'Molduras 3D com fotografias reais e homenagens aos professores',
       'Placa central de gratidão ao lado da circulação principal do pátio',
@@ -1059,6 +1059,10 @@ export interface TeacherTributeSpec {
   name: string;
   role?: string;
   photoUrl: string;
+  /** Vertical cover-crop anchor in [0, 1] for 3D portrait frames (default 0.12 = top-anchored). */
+  photoCropY?: number;
+  /** Tailwind object-position utility class matching photoCropY in 2D modals. */
+  photoPositionClass?: string;
   shirtColor: string;
   hairColor: string;
   skinTone: string;
@@ -1076,15 +1080,29 @@ export const TEACHER_TRIBUTE_RESERVED_SLOTS = 4;
 export const TEACHER_TRIBUTES: TeacherTributeSpec[] = [
   {
     id: 'prof-adriana',
-    slotIndex: 0, // Lado esquerdo (moldura 1 — ao lado dela fica o espaço 2 vazio)
+    slotIndex: 0, // Lado esquerdo (moldura 1)
     name: 'Adriana',
     role: 'Professora',
-    photoUrl: '/assets/aistudio/file_00000000b868820e8b399738f47b1578_ce2a7d2d.png',
-    shirtColor: '#f3ece2',
+    photoUrl: '/assets/aistudio/IMG-20261207-WA0002_eca40bb6.jpg',
+    photoCropY: 0.62,
+    photoPositionClass: 'object-[50%_62%]',
+    shirtColor: '#8d846c',
     hairColor: '#2c1e18',
     skinTone: '#e2a984',
     gender: 'feminino',
     wavePhaseOffset: 0,
+  },
+  {
+    id: 'prof-eduardo',
+    slotIndex: 1, // Lado esquerdo (moldura 2 — ao lado da Adriana)
+    name: 'Eduardo',
+    role: 'Professor',
+    photoUrl: '/assets/aistudio/file_00000000a01c820eb853f46fc3ba048f_62071dc1.png',
+    shirtColor: '#b7d0e8',
+    hairColor: '#1f1a17',
+    skinTone: '#d99e78',
+    gender: 'masculino',
+    wavePhaseOffset: 0.7,
   },
   {
     id: 'prof-manuela',

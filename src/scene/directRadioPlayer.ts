@@ -44,9 +44,11 @@ export class DirectRadioPlayer {
   private localMuted = false;
   private loadedTrackId: string | null = null;
   private loadedSrc: string | null = null;
+  private loadedStartedAt: number | null = null;
   private pendingSeekSec: number | null = null;
   private reportedDurations = new Set<string>();
   private gestureUnlockBound = false;
+  private playAttemptSeq = 0;
   private disposed = false;
   private currentStatus: DirectRadioPlayerStatus = 'idle';
 
@@ -104,6 +106,13 @@ export class DirectRadioPlayer {
     void this.activateFromUserGesture();
   };
 
+  private readonly onVisibilityChange = () => {
+    if (this.disposed || document.visibilityState !== 'visible') return;
+    if (this.latestSnapshot?.isPlaying && this.audio && this.loadedSrc && !this.audio.paused) {
+      this.resyncPositionIfNeeded(this.latestSnapshot);
+    }
+  };
+
   constructor(callbacks: DirectRadioPlayerCallbacks) {
     this.callbacks = callbacks;
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
@@ -117,6 +126,9 @@ export class DirectRadioPlayer {
       el.addEventListener('ended', this.onAudioEnded);
       el.addEventListener('error', this.onAudioError);
       this.audio = el;
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+      }
     }
   }
 
@@ -168,6 +180,7 @@ export class DirectRadioPlayer {
   }
 
   private stopAudioElement(): void {
+    this.playAttemptSeq++;
     if (!this.audio) return;
     try {
       this.audio.pause();
@@ -184,6 +197,7 @@ export class DirectRadioPlayer {
     }
     this.loadedSrc = null;
     this.loadedTrackId = null;
+    this.loadedStartedAt = null;
     this.pendingSeekSec = null;
   }
 
@@ -210,13 +224,14 @@ export class DirectRadioPlayer {
     return this.tryPlayActiveAudio();
   }
 
-  private resyncPositionIfNeeded(snap: RadioStateSnapshot): void {
+  private resyncPositionIfNeeded(snap: RadioStateSnapshot, forceSeek = false): void {
     if (!this.audio) return;
     const targetSec = computeSyncedPositionMs(snap, this.getEstimatedServerNow()) / 1000;
     const dur = this.audio.duration;
     if (Number.isFinite(dur) && dur > 1) {
       const clamped = Math.max(0, Math.min(dur - 0.35, targetSec));
-      if (Math.abs(this.audio.currentTime - clamped) > DRIFT_RESYNC_THRESHOLD_SEC) {
+      const threshold = forceSeek ? 0.35 : DRIFT_RESYNC_THRESHOLD_SEC;
+      if (Math.abs(this.audio.currentTime - clamped) > threshold) {
         try {
           this.audio.currentTime = clamped;
         } catch {
@@ -230,18 +245,34 @@ export class DirectRadioPlayer {
 
   private async tryPlayActiveAudio(): Promise<boolean> {
     if (this.disposed || !this.audio || !this.loadedSrc) return false;
+    const seq = ++this.playAttemptSeq;
+    const attemptTrackId = this.loadedTrackId;
     this.audio.muted = this.localMuted;
     this.audio.volume = this.localMuted ? 0 : DEFAULT_RADIO_VOLUME;
     try {
       const p = this.audio.play();
       if (p) await p;
-      this.detachGestureUnlock();
-      if (!this.disposed) {
-        this.emit('playing', 'Tocando ao vivo na CULTIVANDO FM.');
+      // Abort stale play() resolution if track switched, paused, or disposed mid-flight
+      if (
+        this.disposed ||
+        seq !== this.playAttemptSeq ||
+        this.loadedTrackId !== attemptTrackId ||
+        !this.latestSnapshot?.isPlaying
+      ) {
+        if (this.audio && (!this.latestSnapshot?.isPlaying || this.loadedTrackId !== attemptTrackId)) {
+          try {
+            this.audio.pause();
+          } catch {
+            // Ignore pause error
+          }
+        }
+        return false;
       }
+      this.detachGestureUnlock();
+      this.emit('playing', 'Tocando ao vivo na CULTIVANDO FM.');
       return true;
     } catch (err) {
-      if (this.disposed) return false;
+      if (this.disposed || seq !== this.playAttemptSeq) return false;
       const name =
         typeof err === 'object' && err !== null && 'name' in err
           ? String((err as { name?: unknown }).name)
@@ -298,11 +329,19 @@ export class DirectRadioPlayer {
     }
 
     const trackChanged = this.loadedTrackId !== track.id || this.loadedSrc !== safeSrc;
+    const restartedSameTrack =
+      !trackChanged &&
+      snapshot.isPlaying &&
+      this.loadedStartedAt !== null &&
+      snapshot.startedAt !== this.loadedStartedAt &&
+      snapshot.pausedPositionMs === 0;
     const targetSec = computeSyncedPositionMs(snapshot, this.getEstimatedServerNow()) / 1000;
 
     if (trackChanged) {
+      this.playAttemptSeq++;
       this.loadedTrackId = track.id;
       this.loadedSrc = safeSrc;
+      this.loadedStartedAt = snapshot.startedAt;
       this.pendingSeekSec = targetSec;
       this.audio.muted = this.localMuted;
       this.audio.volume = this.localMuted ? 0 : DEFAULT_RADIO_VOLUME;
@@ -312,12 +351,14 @@ export class DirectRadioPlayer {
         this.emit('loading', `Carregando: ${track.title}...`);
       }
     } else {
+      this.loadedStartedAt = snapshot.startedAt;
       this.audio.muted = this.localMuted;
       this.audio.volume = this.localMuted ? 0 : DEFAULT_RADIO_VOLUME;
-      this.resyncPositionIfNeeded(snapshot);
+      this.resyncPositionIfNeeded(snapshot, restartedSameTrack);
     }
 
     if (!snapshot.isPlaying) {
+      this.playAttemptSeq++;
       this.detachGestureUnlock();
       try {
         this.audio.pause();
@@ -330,7 +371,7 @@ export class DirectRadioPlayer {
       return;
     }
 
-    if (trackChanged || this.audio.paused) {
+    if (trackChanged || restartedSameTrack || this.audio.paused) {
       await this.tryPlayActiveAudio();
     }
   }
@@ -338,6 +379,9 @@ export class DirectRadioPlayer {
   public dispose(): void {
     this.disposed = true;
     this.detachGestureUnlock();
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
     if (this.audio) {
       this.audio.removeEventListener('loadedmetadata', this.onAudioLoadedMetadata);
       this.audio.removeEventListener('playing', this.onAudioPlaying);

@@ -1081,7 +1081,8 @@ export function InfoModal({
                             <img
                               src={t.photoUrl}
                               alt={`Fotografia de ${t.name}`}
-                              className="w-full h-full object-cover object-top"
+                              decoding="async"
+                              className={`w-full h-full object-cover ${t.photoPositionClass ?? 'object-top'}`}
                             />
                           </div>
                           <div className="px-2.5 py-2 text-center">

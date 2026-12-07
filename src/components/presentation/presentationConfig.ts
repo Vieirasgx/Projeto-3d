@@ -403,7 +403,7 @@ export const ENVIRONMENT_SCENES: EnvironmentSceneConfig[] = [
     subtitle:
       'Obrigado por cada ensinamento, orientação e carinho que transformaram nossa jornada ao longo do ano.',
     description:
-      'Galeria dedicada às professoras Adriana, Manuela, Joyce e a todos os educadores que acreditaram no projeto Cultivando o Futuro.',
+      'Galeria dedicada aos quatro educadores homenageados — Adriana, Eduardo, Manuela e Joyce — e a todos que acreditaram no projeto Cultivando o Futuro.',
     environmentImage: null,
     expectedEnvImagePath: '/assets/fotos/env-professores-3d.jpg',
     accentColor: '#e9c46a',
@@ -418,7 +418,7 @@ export const ENVIRONMENT_SCENES: EnvironmentSceneConfig[] = [
     particlePreset: 'garden-gold',
     showRoof: true,
     showSombrite: true,
-    // Close-up suave passando pelos quadros reais 3D no muro leste (Adriana, moldura reservada, placa central, Manuela e Joyce)
+    // Close-up suave passando pelos 4 quadros reais 3D no muro leste (Adriana, Eduardo, placa central, Manuela e Joyce)
     cameraTrack: [
       { at: 0.0, pos: [10.8, 2.25, 24.6], lookAt: [18.58, 1.82, 26.8], fov: 46 },
       { at: 0.35, pos: [11.8, 1.98, 29.8], lookAt: [18.58, 1.72, 29.8], fov: 48 },
